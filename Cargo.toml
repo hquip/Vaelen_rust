@@ -33,6 +33,16 @@ cap-tempfile = "3.4"
 rustix = { version = "1", features = ["process"] }
 tempfile = "3"
 thiserror = "2"
+cap-fs-ext = "3"
+chrono = "0.4"
+fs2 = "0.4"
+ipnet = "2"
+regex = "1"
+rcgen = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "socks"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+url = "2"
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp", "Win32_Foundation"] }
 
 [profile.release]
 lto = true

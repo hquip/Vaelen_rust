@@ -1,6 +1,6 @@
 //! Port of `internal/mcpserver/server.go` (piece 2).
 
-use anyhow::{bail, Context, Result as AnyResult};
+use anyhow::{anyhow, bail, Context, Result as AnyResult};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, value::RawValue, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
+use vsm_logging::{start, Fields};
 
 const MAX_LINE: usize = 1 << 20;
 const MAX_PENDING: usize = 8;
@@ -271,11 +272,12 @@ where
         input: impl Read,
         output: impl Write + Send,
     ) -> AnyResult<()> {
+        let finish = start("mcp", "session", Fields::new());
         let session = parent.child(None);
         let output = Mutex::new(output);
         let pending = Mutex::new(HashMap::<String, CancellationToken>::new());
         let execution = Arc::new(Execution::default());
-        thread::scope(|scope| {
+        let result = thread::scope(|scope| {
             let read = || -> AnyResult<()> {
                 let mut initialized = false;
                 let mut ready = false;
@@ -448,7 +450,10 @@ where
             let result = read();
             session.cancel();
             result
-        })
+        });
+        let log_error = result.as_ref().err().map(|_| anyhow!("MCP input failed"));
+        finish(log_error.as_ref());
+        result
     }
 
     fn run_call(
@@ -459,17 +464,32 @@ where
         id: &RawValue,
         call: ToolCall,
     ) {
+        let finish = start(
+            "mcp",
+            "tool",
+            Fields::from([("tool".into(), json!(call.name))]),
+        );
         let guard = execution.enter(token);
-        let result = if guard.is_some() {
+        let (result, log_error) = if guard.is_some() {
             let args = call
                 .arguments
                 .as_deref()
                 .unwrap_or_else(|| serde_json::from_str("{}").unwrap());
-            (self.call)(token, &call.name, args).unwrap_or_else(|err| tool_error(err.to_string()))
+            let result = (self.call)(token, &call.name, args)
+                .unwrap_or_else(|err| tool_error(err.to_string()));
+            let log_error = result
+                .is_error
+                .then(|| anyhow!("tool returned an error; see MCP response"));
+            (result, log_error)
         } else {
-            tool_error("Cancelled".into())
+            (
+                tool_error("Cancelled".into()),
+                Some(anyhow!("context canceled")),
+            )
         };
         respond(output, Some(id), Ok(result));
+        drop(guard);
+        finish(log_error.as_ref());
     }
 }
 
@@ -484,6 +504,7 @@ fn tool_error(message: String) -> Result {
 mod tests {
     use super::*;
     use std::io::{self, Cursor};
+    use std::process::Command;
     use std::sync::mpsc::{self, Receiver, Sender};
 
     struct TestInput(Receiver<Vec<u8>>, Cursor<Vec<u8>>);
@@ -678,5 +699,78 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("panic"));
+    }
+
+    #[test]
+    fn mcp_logs_never_contain_request_or_output() {
+        const CHILD: &str = "VSM_MCP_LOG_PRIVACY_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "server::tests::mcp_logs_never_contain_request_or_output",
+                ])
+                .env(CHILD, "1")
+                .env("VSM_HOME", home.path())
+                .env("VSM_LOG_LEVEL", "debug")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+
+        let client = TestClient::start(|_, _, args| {
+            let args: Value = serde_json::from_str(args.get())?;
+            assert_eq!(args["command"], "private-command-argument");
+            if args["callback_error"] == true {
+                bail!("private-command-callback-error");
+            }
+            Ok(tool_result(
+                BTreeMap::from([("output".into(), json!("private-command-output"))]),
+                true,
+            ))
+        });
+        client.init();
+        for (id, callback_error) in [(2, false), (3, true)] {
+            client.send(
+                json!(id),
+                "tools/call",
+                json!({
+                    "name": "test", "arguments": {
+                        "command": "private-command-argument", "callback_error": callback_error
+                    }
+                }),
+            );
+            let response = client.read();
+            assert_eq!(response["jsonrpc"], "2.0");
+            assert_eq!(response["result"]["isError"], true);
+            assert!(response.to_string().contains(if callback_error {
+                "private-command-callback-error"
+            } else {
+                "private-command-output"
+            }));
+        }
+        drop(client);
+        let snapshot = vsm_logging::default().unwrap().read(100, "").unwrap();
+        assert!(!serde_json::to_string(&snapshot)
+            .unwrap()
+            .contains("private-command"));
+        let count = |event| {
+            snapshot
+                .entries
+                .iter()
+                .filter(|entry| entry.component == "mcp" && entry.event == event)
+                .count()
+        };
+        assert_eq!(count("session.started"), 1);
+        assert_eq!(count("session.completed"), 1);
+        assert_eq!(count("tool.started"), 2);
+        assert_eq!(count("tool.failed"), 2);
     }
 }

@@ -2,6 +2,7 @@
 name = "vsm-netcfg"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
@@ -10,4 +11,14 @@ vsm-logging = { path = "../vsm-logging" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
-thiserror.workspace = true
+ipnet.workspace = true
+reqwest.workspace = true
+url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+rustls.workspace = true
+tempfile.workspace = true

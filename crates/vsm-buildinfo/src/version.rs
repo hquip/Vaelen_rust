@@ -7,7 +7,11 @@ pub const VERSION: &str = match option_env!("VSM_VERSION") {
 };
 
 pub fn display_version() -> String {
-    format!("v{}", VERSION.trim_start_matches('v'))
+    if VERSION.starts_with('v') {
+        VERSION.to_owned()
+    } else {
+        format!("v{VERSION}")
+    }
 }
 
 #[cfg(test)]
