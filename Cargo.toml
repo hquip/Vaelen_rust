@@ -31,15 +31,20 @@ thiserror = "2"
 cap-fs-ext = "3"
 cap-std = "3"
 chrono = "0.4"
+dirs = "6"
 fs2 = "0.4"
 ipnet = "2"
+percent-encoding = "2"
 regex = "1"
 rcgen = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "socks"] }
+roxmltree = "0.20"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = "0.10"
 tempfile = "3"
 url = "2"
 windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp", "Win32_Foundation"] }
+zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [profile.release]
 lto = true

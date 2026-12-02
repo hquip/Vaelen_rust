@@ -17,6 +17,15 @@ pub trait Plugin: Send + Sync {
     /// Extra environment variables such as GOROOT.
     fn exec_env(&self, install_dir: &str) -> BTreeMap<String, String>;
 
+    fn manifest(&self) -> Option<&crate::manifest::Manifest> {
+        None
+    }
+
+    #[doc(hidden)]
+    fn manifest_definition(&self) -> Option<&str> {
+        None
+    }
+
     fn as_checksummer(&self) -> Option<&dyn Checksummer> {
         None
     }

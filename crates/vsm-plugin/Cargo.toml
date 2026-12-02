@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 vsm-logging = { path = "../vsm-logging" }
@@ -12,3 +13,13 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
+dirs.workspace = true
+percent-encoding.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+roxmltree.workspace = true
+sha2.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
