@@ -8,4 +8,9 @@ pub mod logging;
 pub mod redact;
 pub mod time;
 
-pub use logging::{Entry, Fields};
+pub use logging::{
+    default, error_message, level, new_operation_id, record, start, valid_filter, Entry, Fields,
+    File, LogMessage, Snapshot, Store, MAX_TAIL,
+};
+pub use redact::redact;
+pub use time::local_time;
