@@ -1705,6 +1705,7 @@ dependencies = [
  "vsm-mcpserver",
  "vsm-netcfg",
  "vsm-plugin",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
