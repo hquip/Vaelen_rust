@@ -5,8 +5,28 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
-# Piece 12 turns this into a Tauri v2 app serving frontend/dist through a
-# window.go.main.App / window.runtime compatibility bridge.
+description = "Vaelen desktop version manager"
 
 [dependencies]
+anyhow.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tauri-plugin-dialog.workspace = true
+tauri-plugin-opener.workspace = true
 vsm-buildinfo = { path = "../vsm-buildinfo" }
+vsm-config = { path = "../vsm-config" }
+vsm-core = { path = "../vsm-core" }
+vsm-database = { path = "../vsm-database" }
+vsm-logging = { path = "../vsm-logging" }
+vsm-mcpconfig = { path = "../vsm-mcpconfig" }
+vsm-mcpserver = { path = "../vsm-mcpserver" }
+vsm-netcfg = { path = "../vsm-netcfg" }
+vsm-plugin = { path = "../vsm-plugin" }
+vsm-updater = { path = "../vsm-updater" }
+
+tempfile.workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true
