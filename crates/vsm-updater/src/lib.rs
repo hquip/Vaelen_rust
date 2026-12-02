@@ -14,3 +14,9 @@ pub mod process_other;
 pub mod process_windows;
 pub mod progress;
 pub mod updater;
+
+pub use progress::Progress;
+pub use updater::{new, Asset, Client, Context, Info, Result};
+
+#[cfg(test)]
+mod tests;

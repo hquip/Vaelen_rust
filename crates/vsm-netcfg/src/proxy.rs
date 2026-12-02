@@ -189,6 +189,7 @@ struct Transport {
 #[derive(Clone)]
 pub struct Client {
     timeout: Duration,
+    idle_timeout: Option<Duration>,
     direct: bool,
     configure: Configure,
     transport: Arc<Mutex<Transport>>,
@@ -207,9 +208,18 @@ pub fn direct_client(timeout: Duration) -> Client {
 }
 
 impl Client {
+    /// Applies a timeout to the blocking wait for headers and each body read,
+    /// without imposing an overall request deadline.
+    pub fn with_idle_timeout(self, timeout: Duration) -> Self {
+        let mut client = Self::new(Duration::ZERO, self.direct, self.configure);
+        client.idle_timeout = Some(timeout);
+        client
+    }
+
     pub(crate) fn new(timeout: Duration, direct: bool, configure: Configure) -> Self {
         Self {
             timeout,
+            idle_timeout: None,
             direct,
             configure,
             transport: Arc::new(Mutex::new(Transport {
@@ -236,7 +246,7 @@ impl Client {
         let mut builder = HttpClient::builder()
             .no_proxy()
             .redirect(Policy::none())
-            .timeout(None)
+            .timeout(self.idle_timeout)
             .connect_timeout(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(90));
         if let Some(proxy) = proxy {

@@ -2,11 +2,11 @@
 name = "vsm-updater"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
-vsm-core = { path = "../vsm-core" }
 vsm-logging = { path = "../vsm-logging" }
 vsm-netcfg = { path = "../vsm-netcfg" }
 vsm-plugin = { path = "../vsm-plugin" }
@@ -14,3 +14,13 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
+fs2.workspace = true
+object.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+url.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cap-std.workspace = true
+zip.workspace = true
