@@ -37,6 +37,7 @@ dirs = "6"
 fs2 = "0.4"
 getrandom = "0.4"
 ipnet = "2"
+object = { version = "0.36", default-features = false, features = ["read", "std"] }
 percent-encoding = "2"
 regex = "1"
 rcgen = "0.13"
