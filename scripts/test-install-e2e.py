@@ -65,23 +65,34 @@ def main():
         "NO_PROXY": "127.0.0.1",
     }
     if windows:
+        installer_cwd = dist
+        env["VSM_TEST_INSTALL_SCRIPT"] = str(scripts / "install.ps1")
+        env["VSM_TEST_INSTALL_LOCATION"] = str(work)
         install = [
-            "pwsh", "-NoProfile", "-File", scripts / "install.ps1",
-            "-Version", tag, "-InstallDir", bin_dir,
+            "pwsh", "-NoProfile", "-Command",
+            "$ErrorActionPreference = 'Stop'; "
+            "Set-Location -LiteralPath $env:VSM_TEST_INSTALL_LOCATION; "
+            "if ([IO.Directory]::GetCurrentDirectory() -eq (Get-Location).ProviderPath) "
+            "{ throw 'Expected different process and PowerShell directories' }; "
+            "& $env:VSM_TEST_INSTALL_SCRIPT -Version $env:VSM_VERSION "
+            "-InstallDir 'installed bin'",
         ]
     else:
+        installer_cwd = work
         install = ["bash", scripts / "install.sh"]
 
-    def run(*args, **options):
-        return subprocess.run(args, cwd=work, env=env, check=True, timeout=120, **options)
+    def run(*args, cwd=work, **options):
+        return subprocess.run(args, cwd=cwd, env=env, check=True, timeout=120, **options)
 
     cli.write_text("previous executable", encoding="ascii")
     manifest.write_text(f"{'0' * 64}  {asset}\n", encoding="ascii")
-    bad = subprocess.run(install, cwd=work, env=env, capture_output=True, timeout=30)
+    bad = subprocess.run(install, cwd=installer_cwd, env=env, capture_output=True, timeout=30)
     assert bad.returncode != 0 and b"SHA256 verification failed" in bad.stderr, bad
     assert cli.read_text(encoding="ascii") == "previous executable"
     manifest.write_text(f"{sha256(dist / asset)}  {asset}\n", encoding="ascii")
-    run(*install)
+    run(*install, cwd=installer_cwd)
+    if windows:
+        assert not (installer_cwd / bin_dir.name).exists(), "Installed relative to the process directory"
     (backup,) = bin_dir.glob(f"vsm{exe}.old.*")
     assert backup.read_text(encoding="ascii") == "previous executable"
     assert run(cli, "--version", capture_output=True, encoding="utf-8").stdout.strip() == version
