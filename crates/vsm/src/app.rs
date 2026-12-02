@@ -90,10 +90,8 @@ pub fn run(args: &[String]) -> i32 {
     let code = match &result {
         Ok(code) => *code,
         Err(error) => {
-            if let Some(code) = error.downcast_ref::<ExitCodeError>() {
-                code.exit_code().max(1)
-            } else if let Some(code) = error.downcast_ref::<vsm_core::tasks::TaskRunError>() {
-                code.exit_code().max(1)
+            if let Some(code) = exit_code(error) {
+                code
             } else {
                 eprintln!("错误: {error:#}");
                 1
@@ -117,6 +115,18 @@ pub fn run(args: &[String]) -> i32 {
         record(level, "cli", event, fields);
     }
     code
+}
+
+fn exit_code(error: &anyhow::Error) -> Option<i32> {
+    error
+        .downcast_ref::<ExitCodeError>()
+        .map(ExitCodeError::exit_code)
+        .or_else(|| {
+            error
+                .downcast_ref::<vsm_core::tasks::TaskRunError>()
+                .map(vsm_core::tasks::TaskRunError::exit_code)
+        })
+        .map(|code| code.max(1))
 }
 
 fn dispatch(cmd: &str, args: &[String]) -> Result<i32> {
@@ -192,6 +202,14 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<i32> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_coder_is_detected() {
+        let error = anyhow::Error::new(ExitCodeError { code: 42 }).context("ctx");
+        assert_eq!(exit_code(&error), Some(42));
+    }
+
     #[test]
     fn version_exits_zero() {
         assert_eq!(super::run(&["--version".to_string()]), 0);

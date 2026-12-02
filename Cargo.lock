@@ -1794,6 +1794,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "vsm-buildinfo",
@@ -1807,6 +1808,7 @@ dependencies = [
  "vsm-plugin",
  "vsm-updater",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]

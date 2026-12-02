@@ -91,3 +91,57 @@ fn route_label(p: &Progress) -> String {
         .collect::<Vec<_>>()
         .join(" · ")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn update_progress_separates_download_from_validation() {
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let print = update_progress_printer(Buffer(buffer.clone()));
+        print(Progress {
+            stage: "downloading",
+            asset: "vsm.exe".into(),
+            downloaded: 1024,
+            total: 2048,
+            overall_downloaded: 1024,
+            overall_total: 2048,
+            bytes_per_second: 512.0,
+            attempt: 2,
+            ..Default::default()
+        });
+        for stage in ["verifying", "validating", "replacing"] {
+            print(Progress {
+                stage,
+                asset: "vsm.exe".into(),
+                ..Default::default()
+            });
+        }
+        let bytes = buffer.lock().unwrap();
+        let output = std::str::from_utf8(&bytes).unwrap();
+        for expected in [
+            "50.0%",
+            "512B/s",
+            "第 2 次尝试",
+            "校验 SHA256",
+            "验证程序版本",
+            "备份并替换",
+        ] {
+            assert!(output.contains(expected), "{output}");
+        }
+    }
+}

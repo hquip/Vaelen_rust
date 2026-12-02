@@ -409,6 +409,145 @@ fn cap_mcp_task_output(report: &mut TaskReport, mut budget: usize) {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vsm_core::tasks::TaskResult;
+
+    #[test]
+    fn mcp_task_output_budget_preserves_utf8() {
+        let original = "界".repeat(21845) + "�";
+        let mut report = TaskReport {
+            tasks: vec![
+                TaskResult {
+                    output: original.clone(),
+                    ..Default::default()
+                };
+                17
+            ],
+            ..Default::default()
+        };
+        cap_mcp_task_output(&mut report, 1 << 20);
+        assert_eq!(
+            report
+                .tasks
+                .iter()
+                .map(|task| task.output.len())
+                .sum::<usize>(),
+            (1 << 20) - 1
+        );
+        for (i, task) in report.tasks.iter().enumerate() {
+            assert!(original.starts_with(&task.output));
+            assert_eq!(task.truncated, i >= 15);
+        }
+    }
+
+    #[test]
+    fn mcp_task_output_budget_keeps_untruncated_output() {
+        for output in ["ASCII", "界😀", "", "�"] {
+            let mut report = TaskReport {
+                tasks: vec![TaskResult {
+                    output: output.into(),
+                    truncated: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            cap_mcp_task_output(&mut report, output.len());
+            assert_eq!(report.tasks[0].output, output);
+            assert!(report.tasks[0].truncated);
+        }
+    }
+
+    #[test]
+    fn mcp_task_output_zero_budget() {
+        let mut report = TaskReport {
+            tasks: ["界", "ASCII", ""]
+                .map(|output| TaskResult {
+                    output: output.into(),
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        cap_mcp_task_output(&mut report, 0);
+        assert!(report.tasks.iter().all(|task| task.output.is_empty()));
+        assert_eq!(
+            report
+                .tasks
+                .iter()
+                .map(|task| task.truncated)
+                .collect::<Vec<_>>(),
+            [true, true, false]
+        );
+    }
+
+    #[test]
+    fn mcp_install_accepts_and_enforces_timeout() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("fixture.rs");
+        std::fs::write(
+            &source,
+            r#"fn main() {
+            if std::env::args().any(|arg| arg == "1.0.0-slow") {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+            }
+        }"#,
+        )
+        .unwrap();
+        let exe = root
+            .path()
+            .join(format!("fixture{}", env::consts::EXE_SUFFIX));
+        assert!(
+            Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+                .arg(source)
+                .arg("-o")
+                .arg(&exe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        vsm_core::project::init_project(root.path(), "local", "").unwrap();
+        let tool = mcp_tools(false)
+            .into_iter()
+            .find(|tool| tool.name == "vsm_install")
+            .unwrap();
+        let call = |value: Value| {
+            let raw = serde_json::value::to_raw_value(&value).unwrap();
+            mcp_call(&CancellationToken::new(), &exe, root.path(), &tool, &raw)
+        };
+        for arguments in [
+            json!({"tool":"go","version":"1.0.0","timeout_seconds":600}),
+            json!({"tool":"go","version":"1.0.0"}),
+        ] {
+            assert!(!call(arguments).unwrap().is_error);
+        }
+        for invalid in [
+            json!(0),
+            json!(-1),
+            json!(601),
+            Value::Null,
+            json!(1.5),
+            json!("600"),
+        ] {
+            assert!(
+                call(json!({"tool":"go","version":"1.0.0","timeout_seconds":invalid})).is_err(),
+                "{invalid}"
+            );
+        }
+        let start = Instant::now();
+        assert!(
+            call(json!({"tool":"go","version":"1.0.0-slow","timeout_seconds":1}))
+                .unwrap()
+                .is_error
+        );
+        assert!(start.elapsed() < Duration::from_secs(8));
+        let schema = &tool.input_schema.unwrap()["properties"]["timeout_seconds"];
+        assert_eq!(schema["default"], 600);
+        assert_eq!(schema["maximum"], 600);
+    }
+}
+
 #[derive(Default)]
 struct CappedOutput {
     bytes: Vec<u8>,

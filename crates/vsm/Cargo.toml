@@ -38,3 +38,5 @@ windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+zip.workspace = true
+sha2.workspace = true
