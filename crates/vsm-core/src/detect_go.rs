@@ -115,7 +115,12 @@ fn read_build_info(bin: &Path) -> Option<(String, String)> {
     let section = [".go.buildinfo", "__go_buildinfo", ".data"]
         .iter()
         .find_map(|name| file.section_by_name(name))?;
-    let data = section.data().ok()?;
+    parse_build_info(section.data().ok()?)
+}
+
+/// Parses the build info blob (Go 1.18+ inline-string format). The module
+/// record is unframed at byte offsets before any text decoding.
+pub(crate) fn parse_build_info(data: &[u8]) -> Option<(String, String)> {
     let start = (0..data.len().saturating_sub(32))
         .step_by(16)
         .find(|&i| data[i..].starts_with(BUILD_INFO_MAGIC))?;
@@ -125,20 +130,21 @@ fn read_build_info(bin: &Path) -> Option<(String, String)> {
         return None;
     }
     let mut rest = &header[32..];
-    let version = read_varint_string(&mut rest)?;
-    let mut module = read_varint_string(&mut rest)?;
-    if module.len() >= 33 && module.as_bytes()[module.len() - 17] == b'\n' {
-        module = String::from_utf8_lossy(&module.as_bytes()[16..module.len() - 16]).into_owned();
+    let version = read_varint_bytes(&mut rest)?;
+    let mut module = read_varint_bytes(&mut rest)?;
+    if module.len() >= 33 && module[module.len() - 17] == b'\n' {
+        module = &module[16..module.len() - 16];
     }
+    let module = String::from_utf8_lossy(module);
     let path = module
         .lines()
         .find_map(|line| line.strip_prefix("path\t"))
         .unwrap_or_default()
         .to_owned();
-    Some((version, path))
+    Some((String::from_utf8_lossy(version).into_owned(), path))
 }
 
-fn read_varint_string(data: &mut &[u8]) -> Option<String> {
+fn read_varint_bytes<'a>(data: &mut &'a [u8]) -> Option<&'a [u8]> {
     let (mut value, mut shift, mut used) = (0u64, 0u32, 0usize);
     loop {
         let byte = *data.get(used)?;
@@ -155,5 +161,5 @@ fn read_varint_string(data: &mut &[u8]) -> Option<String> {
     let len = usize::try_from(value).ok()?;
     let text = data.get(used..used.checked_add(len)?)?;
     *data = &data[used + len..];
-    Some(String::from_utf8_lossy(text).into_owned())
+    Some(text)
 }

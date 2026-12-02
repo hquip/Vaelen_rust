@@ -529,3 +529,99 @@ fn single_tool_detection_never_includes_other_environment_tools() {
         "Maven env discovery failed: {system:?}"
     );
 }
+
+#[test]
+fn go_build_info_unframes_module_bytes_before_decoding() {
+    let mut blob = b"\xff Go buildinf:\x08\x02".to_vec();
+    blob.resize(32, 0);
+    let version = b"go1.22.3";
+    let mut module = b"0w\xaf\x0c\x92t\x08\x02A\xe1\xc1\x07\xe6\xd6\x18\xe6".to_vec();
+    module.extend_from_slice(b"path\tcmd/go\nmod\tcmd\t(devel)\t\n");
+    module.extend_from_slice(b"\xf92C1\x86\x18 r\x00\x82B\x10A\x16\xd8\xf2");
+    for field in [&version[..], &module[..]] {
+        blob.push(u8::try_from(field.len()).unwrap());
+        blob.extend_from_slice(field);
+    }
+    let mut data = vec![0u8; 48];
+    data.extend_from_slice(&blob);
+    assert_eq!(
+        crate::detect_go::parse_build_info(&data),
+        Some(("go1.22.3".to_owned(), "cmd/go".to_owned()))
+    );
+}
+
+const JAVA_FIXTURE: &str = r#"
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() != 2 || args[1] != "-version" { eprintln!("Unrecognized option"); std::process::exit(1) }
+    let exe = std::env::current_exe().unwrap();
+    let banner = std::fs::read_to_string(exe.parent().unwrap().join("banner.txt")).unwrap();
+    eprint!("{banner}");
+}
+"#;
+
+fn java_fixture(dir: &Path, bin: &Path, banner: &str) -> PathBuf {
+    fs::create_dir_all(dir).unwrap();
+    let dest = dir.join(bin.file_name().unwrap());
+    fs::copy(bin, &dest).unwrap();
+    fs::write(dir.join("banner.txt"), banner).unwrap();
+    dest
+}
+
+#[test]
+fn java_probe_keeps_update_and_feature_versions() {
+    let _env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let bin = build_fixture(dir.path(), "java", JAVA_FIXTURE);
+    for (i, (banner, want)) in [
+        (
+            "java version \"1.8.0_392\"\nJava(TM) SE Runtime Environment (build 1.8.0_392-b08)\n",
+            "1.8.0_392",
+        ),
+        (
+            "Picked up JAVA_TOOL_OPTIONS: -Xmx1g\nopenjdk version \"17\" 2021-09-14\nOpenJDK Runtime Environment (build 17+35-2724)\n",
+            "17",
+        ),
+        (
+            "openjdk version \"21.0.2\" 2024-01-16 LTS\n",
+            "21.0.2",
+        ),
+        ("openjdk version \"22-ea\" 2024-03-19\n", "22-ea"),
+        ("Runtime 11.0.1 without a banner\n", "11.0.1"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let fixture = java_fixture(&dir.path().join(format!("jdk{i}")), &bin, banner);
+        let got = probe_version("java", &text(&fixture)).unwrap();
+        assert_eq!(got, want, "{banner}");
+        crate::safety::validate_install("java", &got).unwrap();
+    }
+}
+
+#[test]
+fn java_discovery_keeps_distinct_update_releases() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let bin = build_fixture(dir.path(), "java", JAVA_FIXTURE);
+    let a = java_fixture(
+        &dir.path().join("jdk8a"),
+        &bin,
+        "java version \"1.8.0_392\"\n",
+    );
+    let b = java_fixture(
+        &dir.path().join("jdk8b"),
+        &bin,
+        "java version \"1.8.0_442\"\n",
+    );
+    let path = std::env::join_paths([a.parent().unwrap(), b.parent().unwrap()]).unwrap();
+    env.set("PATH", &path);
+    let found = detect_system(&commands("java", &["java"]), "");
+    let mut versions: Vec<&str> = found
+        .iter()
+        .filter(|v| Path::new(&v.path).starts_with(dir.path()))
+        .map(|v| v.version.as_str())
+        .collect();
+    versions.sort_unstable();
+    assert_eq!(versions, ["1.8.0_392", "1.8.0_442"]);
+}

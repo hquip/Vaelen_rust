@@ -50,6 +50,12 @@ impl SystemVersion {
 }
 
 static VERSION_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(\.\d+)+").unwrap());
+/// Quoted `java -version` banner: keeps legacy update suffixes (`1.8.0_392`)
+/// and feature-only releases (`17`, `21-ea`).
+static JAVA_VERSION_BANNER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)^(?:java|openjdk) version "(\d+(?:\.\d+)*(?:_\d+)?(?:[-+][0-9A-Za-z.-]+)?)""#)
+        .unwrap()
+});
 
 /// Discovers language runtimes already on the machine: every PATH directory with
 /// every executable suffix (several versions of one language side by side,
@@ -639,6 +645,11 @@ fn run_version_probe(
                     last_err = Some(e.to_string());
                     continue;
                 }
+            }
+        }
+        if tool == "java" {
+            if let Some(m) = JAVA_VERSION_BANNER.captures(&text) {
+                return Ok(m[1].to_owned());
             }
         }
         if let Some(pattern) = specific_probe_pattern(tool) {
