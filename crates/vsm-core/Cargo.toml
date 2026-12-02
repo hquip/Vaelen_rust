@@ -17,13 +17,16 @@ serde_json.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 cap-std.workspace = true
+flate2.workspace = true
 getrandom.workspace = true
+hex.workspace = true
 regex.workspace = true
+reqwest.workspace = true
 sha2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+xz2.workspace = true
+zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-tempfile.workspace = true
-windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_IO"] }
-
-[dev-dependencies]
-tempfile.workspace = true
+windows-sys.workspace = true
