@@ -576,7 +576,12 @@ fn java_probe_keeps_update_and_feature_versions() {
     for (i, (banner, want)) in [
         (
             "java version \"1.8.0_392\"\nJava(TM) SE Runtime Environment (build 1.8.0_392-b08)\n",
-            "1.8.0_392",
+            "8.0.392+8",
+        ),
+        ("openjdk version \"1.8.0_442\"\n", "8.0.442"),
+        (
+            "java version \"1.7.0_80\"\nJava(TM) SE Runtime Environment (build 1.7.0_80-b15)\n",
+            "1.7.0.80",
         ),
         (
             "Picked up JAVA_TOOL_OPTIONS: -Xmx1g\nopenjdk version \"17\" 2021-09-14\nOpenJDK Runtime Environment (build 17+35-2724)\n",
@@ -623,5 +628,27 @@ fn java_discovery_keeps_distinct_update_releases() {
         .map(|v| v.version.as_str())
         .collect();
     versions.sort_unstable();
-    assert_eq!(versions, ["1.8.0_392", "1.8.0_442"]);
+    assert_eq!(versions, ["8.0.392", "8.0.442"]);
+}
+
+#[test]
+fn java8_identity_is_picked_by_latest_and_ranges() {
+    use crate::constraints::version_matches;
+    let _env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let bin = build_fixture(dir.path(), "java", JAVA_FIXTURE);
+    let fixture = java_fixture(
+        &dir.path().join("jdk8"),
+        &bin,
+        "openjdk version \"1.8.0_442\"\nOpenJDK Runtime Environment (Temurin)(build 1.8.0_442-b06)\n",
+    );
+    let version = probe_version("java", &text(&fixture)).unwrap();
+    assert_eq!(version, "8.0.442+6");
+    for spec in ["latest", "*", "8", "8.0", ">=8, <9", "^8.0.400", "~8.0"] {
+        assert!(
+            version_matches(spec, &version),
+            "{spec} should pick {version}"
+        );
+    }
+    assert!(!version_matches(">=11", &version));
 }
