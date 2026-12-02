@@ -1,2 +1,3 @@
 # Vaelen_rust
-Rust rewrite of Vaelen (VSM)
+
+Rust port of [Vaelen](https://github.com/hquip/Vaelen) (`vsm`, the multi-language runtime version manager).
