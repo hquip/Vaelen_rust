@@ -42,6 +42,7 @@ pub(crate) struct ContainerInfo {
 
 pub(crate) const OWNER_LABEL: &str = "io.github.hquip.vsm.database.owner";
 const VERSION_LABEL: &str = "io.github.hquip.vsm.database.version";
+const SERVER_CONF: &str = "/etc/vsm-server.conf";
 
 pub(crate) fn container_name(i: &Instance) -> String {
     let hash = Sha256::digest(i.version.as_bytes());
@@ -313,8 +314,7 @@ impl DockerDriver {
             }
         }
         let mut args = strings(&[
-            "run",
-            "--detach",
+            "create",
             "--name",
             &container_name(i),
             "--label",
@@ -333,17 +333,24 @@ impl DockerDriver {
             "never",
             &image_id,
         ]);
-        if i.engine == "redis" || i.engine == "valkey" {
-            args.extend(strings(&[
-                &e.server,
-                "--appendonly",
-                "yes",
-                "--requirepass",
-                &creds.password,
-            ]));
+        let redis = i.engine == "redis" || i.engine == "valkey";
+        if redis {
+            args.extend(strings(&[&e.server, SERVER_CONF]));
         }
         m.progress(&format!("正在启动 {} {} 并等待就绪", i.engine, i.version));
         self.command(m, ctx, &args, &Env::new())?;
+        if redis {
+            // The password travels in a file copied through the Docker API, never
+            // on a command line; this also works for remote daemons and SELinux.
+            let conf = m.version_path(i, &["docker-server.conf"]);
+            let settings = format!("appendonly yes\nrequirepass {}\n", creds.password);
+            // Readable by the container's server user once copied; the 0700
+            // instance directory keeps it private on the host.
+            write_file_atomic(&conf, settings.as_bytes(), 0o644)?;
+            let target = format!("{}:{SERVER_CONF}", container_name(i));
+            self.cmd(m, ctx, &["cp", &conf.display().to_string(), &target])?;
+        }
+        self.cmd(m, ctx, &["start", &container_name(i)])?;
         let result = wait_ready(ctx, || {
             let probe = ctx.with_timeout(Duration::from_secs(4));
             self.exec(m, &probe, i, &ready_args(&i.engine)).map(drop)
@@ -427,6 +434,7 @@ mod tests {
     use super::*;
     use crate::test_support::{plain_manager, request};
     use serde_json::json;
+    use std::fs;
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -474,10 +482,91 @@ mod tests {
                 assert!(
                     !call.starts_with("container stop")
                         && !call.starts_with("container rm")
-                        && !call.contains("run --detach"),
+                        && !call.starts_with("create")
+                        && !call.starts_with("cp ")
+                        && !call.starts_with("start"),
                     "foreign resource changed: {call}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn redis_password_stays_out_of_docker_arguments() {
+        for engine in ["redis", "valkey"] {
+            let (_dir, mut m) = plain_manager();
+            m.use_(&Context::background(), request("dev", engine, "7.4"))
+                .unwrap();
+            let i = m.load("dev").unwrap();
+            let owner = i.owner.clone();
+            let digest = format!("sha256:{}", "c".repeat(64));
+            let calls = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+            let seen = calls.clone();
+            let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            m.runner = Some(Arc::new(move |_, _, args: &[String], _| {
+                seen.lock().unwrap().push(args.to_vec());
+                let command = args.join(" ");
+                let running = started.load(std::sync::atomic::Ordering::SeqCst);
+                match args[0].as_str() {
+                    "pull" => Ok(Vec::new()),
+                    "image" => Ok(digest.clone().into_bytes()),
+                    "run" if args[1] == "--rm" => Ok(b"Server v=7.4.1".to_vec()),
+                    "create" | "cp" => Ok(Vec::new()),
+                    "start" => {
+                        started.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(Vec::new())
+                    }
+                    "volume" if args[1] == "inspect" => bail!("No such volume"),
+                    "volume" => Ok(Vec::new()),
+                    "container" if args[1] == "inspect" && running => {
+                        let labels = json!({ OWNER_LABEL: owner, VERSION_LABEL: "7.4" });
+                        let data = json!({"Image": digest, "State": {"Running": true}, "Config": {"Labels": labels}});
+                        Ok(data.to_string().into_bytes())
+                    }
+                    "container" if args[1] == "inspect" => bail!("No such container"),
+                    "exec" => Ok(b"PONG".to_vec()),
+                    _ => bail!("unexpected command: {command}"),
+                }
+            }));
+            m.start(&Context::background(), "dev").unwrap();
+            let password = m.credentials(&i).unwrap().password;
+            let calls = calls.lock().unwrap();
+            for call in calls.iter() {
+                assert!(
+                    call.iter().all(|arg| !arg.contains(&password)),
+                    "password on docker command line: {call:?}"
+                );
+            }
+            let name = container_name(&i);
+            let conf = m.version_path(&i, &["docker-server.conf"]);
+            let order: Vec<&str> = calls
+                .iter()
+                .filter(|c| matches!(c[0].as_str(), "create" | "cp" | "start"))
+                .map(|c| c[0].as_str())
+                .collect();
+            assert_eq!(
+                order,
+                ["create", "cp", "start"],
+                "config not copied before start"
+            );
+            let create = calls.iter().find(|c| c[0] == "create").unwrap();
+            assert!(
+                !create.iter().any(|a| a.contains("type=bind")),
+                "host bind mount breaks remote daemons and SELinux: {create:?}"
+            );
+            assert_eq!(
+                &create[create.len() - 2..],
+                [format!("{engine}-server"), SERVER_CONF.into()]
+            );
+            let cp = calls.iter().find(|c| c[0] == "cp").unwrap();
+            assert_eq!(
+                cp[1..],
+                [conf.display().to_string(), format!("{name}:{SERVER_CONF}")]
+            );
+            let start = calls.iter().find(|c| c[0] == "start").unwrap();
+            assert_eq!(start[1..], [name]);
+            let text = fs::read_to_string(conf).unwrap();
+            assert!(text.contains(&format!("requirepass {password}")));
         }
     }
 

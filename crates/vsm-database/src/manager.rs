@@ -40,6 +40,8 @@ pub struct Manager {
     pub(crate) runner: Option<Runner>,
     pub(crate) driver_factory: Option<DriverFactory>,
     secrets: Mutex<HashSet<String>>,
+    /// Budget for each phase of a switch that must outlive request cancellation.
+    pub(crate) settle_timeout: Duration,
 }
 
 impl Manager {
@@ -51,6 +53,7 @@ impl Manager {
             runner: None,
             driver_factory: None,
             secrets: Mutex::default(),
+            settle_timeout: Duration::from_secs(60),
         }
     }
 
@@ -141,8 +144,8 @@ impl Manager {
             thread::sleep(Duration::from_millis(10));
         };
         let wait_delay = Instant::now() + Duration::from_secs(2);
-        let out = out.finish(wait_delay);
-        let stderr = stderr.finish(wait_delay);
+        let (out, out_truncated) = out.finish(wait_delay);
+        let (stderr, _) = stderr.finish(wait_delay);
         if cancelled.is_some() || !status.success() {
             let code = status.code();
             let cause = match (cancelled, code) {
@@ -153,7 +156,20 @@ impl Manager {
             let diagnostic = format!("{out}{stderr}");
             return Err(self.command_error(&name, cause, code, diagnostic.trim()));
         }
-        if args.first().is_some_and(|a| a == "logs") {
+        let first = args.first().map(String::as_str);
+        if out_truncated && !matches!(first, Some("pull" | "logs")) {
+            // Query results must never be returned silently incomplete.
+            return Err(self.command_error(
+                &name,
+                format!(
+                    "输出超过 {} MiB，结果不完整，已拒绝返回",
+                    OUTPUT_LIMIT >> 20
+                ),
+                None,
+                "",
+            ));
+        }
+        if first == Some("logs") {
             return Ok(format!("{out}{stderr}").into_bytes());
         }
         Ok(out.into_bytes())
@@ -279,7 +295,19 @@ impl Manager {
         let running = self.driver(&old).running(self, ctx, &old)?;
         if running {
             self.progress(&format!("正在停止旧版本 {}", old.version));
-            self.driver(&old).stop(self, ctx, &old)?;
+            // Once shutdown begins, settle it under a bounded context that survives
+            // cancellation of the request itself.
+            let settle = Context::background().with_timeout(self.settle_timeout);
+            let stopped = self.driver(&old).stop(self, &settle, &old);
+            if let Some(err) = stopped.err().or_else(|| ctx.err()) {
+                // Restoring gets its own budget, whatever the shutdown used up.
+                let restore_ctx = Context::background().with_timeout(self.settle_timeout);
+                if let Err(restore) = self.driver(&old).start(self, &restore_ctx, &mut old) {
+                    return Err(anyhow!("切换失败: {err:#}；恢复旧服务失败: {restore:#}"));
+                }
+                let _ = self.save(&old);
+                return Err(anyhow!("切换失败，已恢复旧版本 {}: {err:#}", old.version));
+            }
             self.progress(&format!(
                 "正在启动版本 {}（使用该版本独立数据）",
                 next.version
@@ -287,9 +315,13 @@ impl Manager {
             if let Err(err) = self.driver(&next).start(self, ctx, &mut next) {
                 old.versions
                     .insert(next.version.clone(), next.current().clone());
-                let cleanup = Context::background().with_timeout(Duration::from_secs(60));
+                let cleanup = Context::background().with_timeout(self.settle_timeout);
                 let _ = self.driver(&next).stop(self, &cleanup, &next);
-                if let Err(restore) = self.driver(&old).start(self, &cleanup, &mut old) {
+                if let Err(restore) = self.driver(&old).start(
+                    self,
+                    &Context::background().with_timeout(self.settle_timeout),
+                    &mut old,
+                ) {
                     return Err(anyhow!("切换失败: {err:#}；恢复旧服务失败: {restore:#}"));
                 }
                 let _ = self.save(&old);
@@ -298,9 +330,10 @@ impl Manager {
         }
         if let Err(err) = self.save(&next) {
             if running {
-                let rollback = Context::background().with_timeout(Duration::from_secs(60));
+                let rollback = Context::background().with_timeout(self.settle_timeout);
                 let _ = self.driver(&next).stop(self, &rollback, &next);
-                let _ = self.driver(&old).start(self, &rollback, &mut old);
+                let restore = Context::background().with_timeout(self.settle_timeout);
+                let _ = self.driver(&old).start(self, &restore, &mut old);
                 let _ = self.save(&old);
             }
             return Err(err);
@@ -409,6 +442,9 @@ impl Manager {
     }
 
     pub fn exec(&self, ctx: &Context, name: &str, args: &[String]) -> Result<String> {
+        // A shared lock keeps a concurrent switch from replacing the version
+        // between the running check and the client connecting.
+        let _lock = self.shared_lock(name)?;
         let i = self.load(name)?;
         if !self.driver(&i).running(self, ctx, &i)? {
             bail!("数据库实例尚未启动");
@@ -499,29 +535,38 @@ pub(crate) fn exit_code(err: &Error) -> Option<i32> {
     err.downcast_ref::<CommandError>().and_then(|e| e.exit_code)
 }
 
-struct Collector(thread::JoinHandle<String>, Arc<Mutex<String>>);
+const OUTPUT_LIMIT: usize = 1 << 20;
+
+/// Output captured up to `OUTPUT_LIMIT`; `truncated` records anything dropped.
+#[derive(Default)]
+struct Captured {
+    raw: Vec<u8>,
+    truncated: bool,
+}
+
+struct Collector(thread::JoinHandle<()>, Arc<Mutex<Captured>>);
 
 impl Collector {
-    fn finish(self, wait_delay: Instant) -> String {
+    fn finish(self, wait_delay: Instant) -> (String, bool) {
         while !self.0.is_finished() && Instant::now() < wait_delay {
             thread::sleep(Duration::from_millis(10));
         }
-        if self.0.is_finished() {
-            return self.0.join().unwrap_or_default();
-        }
-        self.1.lock().unwrap().clone()
+        let captured = self.1.lock().unwrap();
+        (
+            String::from_utf8_lossy(&captured.raw).into_owned(),
+            captured.truncated,
+        )
     }
 }
 
 fn collect(pipe: Option<impl Read + Send + 'static>, notify: Option<Notify>) -> Collector {
-    let shared = Arc::new(Mutex::new(String::new()));
-    let text = shared.clone();
+    let shared = Arc::new(Mutex::new(Captured::default()));
+    let captured = shared.clone();
     let handle = thread::spawn(move || {
         let Some(mut pipe) = pipe else {
-            return String::new();
+            return;
         };
         let mut buf = [0u8; 8192];
-        let mut raw = Vec::new();
         while let Ok(n) = pipe.read(&mut buf) {
             if n == 0 {
                 break;
@@ -529,11 +574,11 @@ fn collect(pipe: Option<impl Read + Send + 'static>, notify: Option<Notify>) -> 
             if let Some(notify) = &notify {
                 notify(&String::from_utf8_lossy(&buf[..n]));
             }
-            let left = (1usize << 20).saturating_sub(raw.len());
-            raw.extend_from_slice(&buf[..n.min(left)]);
-            *text.lock().unwrap() = String::from_utf8_lossy(&raw).into_owned();
+            let mut captured = captured.lock().unwrap();
+            let left = OUTPUT_LIMIT.saturating_sub(captured.raw.len());
+            captured.raw.extend_from_slice(&buf[..n.min(left)]);
+            captured.truncated |= n > left;
         }
-        String::from_utf8_lossy(&raw).into_owned()
     });
     Collector(handle, shared)
 }
@@ -599,6 +644,72 @@ mod tests {
                 "rollback corrupted state: {i:?}"
             );
         }
+    }
+
+    #[test]
+    fn cancelled_switch_during_shutdown_restores_old_server() {
+        let (_dir, m, f) = fake_manager();
+        configure_test(&m);
+        m.start(&Context::background(), "dev").unwrap();
+        let (ctx, token) = Context::background().with_cancel();
+        *f.cancel.lock().unwrap() = Some(token);
+        *f.cancel_on_stop.lock().unwrap() = true;
+        let err = m.switch(&ctx, "dev", "18").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("已恢复旧版本"),
+            "missing rollback: {err:#}"
+        );
+        let i = m.load("dev").unwrap();
+        assert!(
+            i.version == "17" && *f.active.lock().unwrap() == "17",
+            "old server left stopped: {i:?}"
+        );
+        assert!(!f.events.lock().unwrap().iter().any(|e| e == "start 18"));
+    }
+
+    #[test]
+    fn restore_after_slow_cancelled_shutdown_gets_its_own_time_limit() {
+        let (_dir, mut m, f) = fake_manager();
+        m.settle_timeout = Duration::from_millis(300);
+        configure_test(&m);
+        m.start(&Context::background(), "dev").unwrap();
+        let (ctx, token) = Context::background().with_cancel();
+        *f.cancel.lock().unwrap() = Some(token);
+        *f.cancel_on_stop.lock().unwrap() = true;
+        *f.slow_stop.lock().unwrap() = Duration::from_millis(400);
+        let err = m.switch(&ctx, "dev", "18").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("已恢复旧版本"),
+            "restore starved: {err:#}"
+        );
+        assert_eq!(*f.active.lock().unwrap(), "17", "old server left stopped");
+    }
+
+    #[test]
+    fn exec_and_switch_exclude_each_other() {
+        let (_dir, m, _f) = fake_manager();
+        configure_test(&m);
+        let ctx = Context::background();
+        m.start(&ctx, "dev").unwrap();
+        let writer = m.lock("dev").unwrap();
+        let err = m.exec(&ctx, "dev", &[]).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("正在操作"),
+            "exec ran during a switch: {err:#}"
+        );
+        drop(writer);
+        let reader = m.shared_lock("dev").unwrap();
+        assert_eq!(
+            m.exec(&ctx, "dev", &[]).unwrap(),
+            "1",
+            "concurrent readers rejected"
+        );
+        assert!(
+            m.switch(&ctx, "dev", "18").is_err(),
+            "switch ran during a query"
+        );
+        drop(reader);
+        m.switch(&ctx, "dev", "18").unwrap();
     }
 
     #[test]
