@@ -16,6 +16,8 @@ pub(crate) struct FakeDriver {
     pub events: Mutex<Vec<String>>,
     pub fail: Mutex<String>,
     pub cancel: Mutex<Option<CancellationToken>>,
+    /// Cancels the request while stopping, as if the client died mid-shutdown.
+    pub cancel_on_stop: Mutex<bool>,
 }
 
 impl Driver for FakeDriver {
@@ -51,14 +53,24 @@ impl Driver for FakeDriver {
         i.current_mut().initialized = true;
         m.save_version(i)
     }
-    fn stop(&self, _: &Manager, _: &Context, i: &Instance) -> Result<()> {
+    fn stop(&self, _: &Manager, ctx: &Context, i: &Instance) -> Result<()> {
         self.events
             .lock()
             .unwrap()
             .push(format!("stop {}", i.version));
-        let mut active = self.active.lock().unwrap();
-        if *active == i.version {
-            active.clear();
+        {
+            let mut active = self.active.lock().unwrap();
+            if *active == i.version {
+                active.clear();
+            }
+        }
+        if std::mem::take(&mut *self.cancel_on_stop.lock().unwrap()) {
+            if let Some(cancel) = self.cancel.lock().unwrap().as_ref() {
+                cancel.cancel();
+            }
+            if let Some(err) = ctx.err() {
+                return Err(err);
+            }
         }
         Ok(())
     }

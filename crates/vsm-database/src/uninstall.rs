@@ -9,7 +9,7 @@ use crate::context::Context;
 use crate::lock::DatabaseLock;
 use crate::manager::Manager;
 use crate::model::{engine, valid_version, NAME_PATTERN};
-use crate::store::open_lock_file;
+use crate::store::{not_found, open_lock_file};
 
 /// Holds program and instance locks while a native server version is uninstalled.
 /// Dropping it (or calling `release`) releases them in reverse order.
@@ -58,11 +58,34 @@ impl Manager {
             if !entry.file_type()?.is_dir() || !NAME_PATTERN.is_match(&name) {
                 continue;
             }
-            let i = self.load(&name)?;
+            let mut held = None;
+            let i = match self.load(&name) {
+                Ok(i) => i,
+                Err(err) if not_found(&err) => {
+                    // A failed first configuration leaves only the lock; hold it so
+                    // no record appears mid-uninstall, then skip if still empty.
+                    let lock = self.lock(&name)?;
+                    match self.load(&name) {
+                        Ok(i) => {
+                            held = Some(lock);
+                            i
+                        }
+                        Err(err) if not_found(&err) => {
+                            guard.0.push(lock);
+                            continue;
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                Err(err) => return Err(err),
+            };
             if i.engine != tool || i.backend != "native" || !i.versions.contains_key(version) {
                 continue;
             }
-            guard.0.push(self.lock(&i.name)?);
+            guard.0.push(match held {
+                Some(lock) => lock,
+                None => self.lock(&i.name)?,
+            });
             let mut i = self.load(&i.name)?;
             if !i.versions.contains_key(version) {
                 continue;
@@ -100,4 +123,27 @@ pub fn guard_uninstall(paths: &Paths, tool: &str, version: &str) -> Result<Unins
     Manager::new(global)
         .guard_uninstall(&ctx, tool, version)
         .map_err(|e| anyhow!("{e:#}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{configure_test, fake_manager};
+
+    #[test]
+    fn uninstall_skips_instance_directories_without_records() {
+        let (_dir, m, _f) = fake_manager();
+        configure_test(&m);
+        drop(m.lock("broken").unwrap());
+        assert!(!m.path("broken", &["instance.json"]).exists());
+        let guard = m
+            .guard_uninstall(&Context::background(), "postgres", "17")
+            .unwrap();
+        assert!(
+            m.lock("broken").is_err(),
+            "lock-only directory not held during uninstall"
+        );
+        guard.release();
+        assert!(m.lock("broken").is_ok());
+    }
 }

@@ -15,7 +15,16 @@ impl Drop for DatabaseLock {
 }
 
 pub(crate) fn lock_database(file: File) -> Result<DatabaseLock> {
-    match file.try_lock_exclusive() {
+    lock_with(file, FileExt::try_lock_exclusive)
+}
+
+/// A shared lock: readers coexist, but exclude an exclusive holder.
+pub(crate) fn lock_database_shared(file: File) -> Result<DatabaseLock> {
+    lock_with(file, FileExt::try_lock_shared)
+}
+
+fn lock_with(file: File, lock: fn(&File) -> std::io::Result<()>) -> Result<DatabaseLock> {
+    match lock(&file) {
         Ok(()) => Ok(DatabaseLock(file)),
         Err(err) => Err(anyhow!("数据库实例正在操作，请稍后重试: {err}")),
     }

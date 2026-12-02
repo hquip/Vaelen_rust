@@ -78,6 +78,12 @@ mod tests {
                 println!("\nquery-row");
                 eprintln!("nonfatal client warning");
             }
+            Ok("large") => {
+                let row = "x".repeat(1023);
+                for _ in 0..1536 {
+                    println!("{row}");
+                }
+            }
             Ok("error") => {
                 eprintln!(
                     "rejected password {}",
@@ -117,6 +123,19 @@ mod tests {
         assert!(
             out.contains("service=false options=\n"),
             "inherited or empty PGSERVICE reached client: {out:?}"
+        );
+    }
+
+    #[test]
+    fn oversized_query_output_is_rejected_not_truncated() {
+        let (_dir, m, _f) = fake_manager();
+        let exe = std::env::current_exe().unwrap();
+        let ctx = Context::background().with_timeout(Duration::from_secs(20));
+        let env = Env::from([("VSM_DATABASE_TEST_HELPER".into(), "large".into())]);
+        let err = m.run(&ctx, &exe, &helper_args(), &env).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("结果不完整"),
+            "truncated output returned: {err:#}"
         );
     }
 
