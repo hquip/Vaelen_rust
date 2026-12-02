@@ -1108,22 +1108,38 @@ fn lock_install_and_run_use_the_same_artifact_without_metadata() {
                 let mut reader = BufReader::new(&mut stream);
                 let mut first = String::new();
                 reader.read_line(&mut first).unwrap();
+                let mut range_probe = false;
                 loop {
                     let mut header = String::new();
                     if reader.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
                         break;
                     }
+                    range_probe |= header.trim_end().eq_ignore_ascii_case("range: bytes=0-0");
                 }
                 count.fetch_add(1, Ordering::Relaxed);
                 assert_eq!(first.split_whitespace().nth(1), Some("/fixture-1.0.0.zip"));
-                write!(
+                let response = write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     data.len()
                 )
-                .unwrap();
-                if first.starts_with("GET ") {
-                    stream.write_all(&data).unwrap();
+                .and_then(|()| {
+                    if first.starts_with("GET ") {
+                        stream.write_all(&data)
+                    } else {
+                        Ok(())
+                    }
+                });
+                if let Err(err) = response {
+                    assert!(
+                        range_probe
+                            && matches!(
+                                err.kind(),
+                                std::io::ErrorKind::BrokenPipe
+                                    | std::io::ErrorKind::ConnectionReset
+                            ),
+                        "{first}: {err}"
+                    );
                 }
             }
         });
