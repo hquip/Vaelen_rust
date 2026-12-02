@@ -277,14 +277,22 @@ mod tests {
                 .replace(&root.to_string_lossy().to_string(), "<ROOT>")
         }
 
+        fn startup_path(output: &str) -> Option<&str> {
+            output.lines().find_map(|line| {
+                let (key, value) = line.split_once('=')?;
+                key.eq_ignore_ascii_case("PATH").then_some(value)
+            })
+        }
+
         #[test]
         fn cmd_startup_preserves_mode_and_literal_path_characters() {
             let script = "@echo off\r\ncall \"%VSM_TEST_HELPER%\"\r\ncall \"%VSM_TEST_HELPER%\"\r\nset PATH\r\nif \"!!\"==\"\" echo delayed-on\r\n";
             for mode in ["OFF", "ON"] {
                 let path = r"C:\java !X! & tools;C:\100%\^bin";
                 let out = startup(script, mode, path, ".EXE");
-                assert!(
-                    out.contains(&format!("PATH=<ROOT>\\shims;{path}\r\n")),
+                assert_eq!(
+                    startup_path(&out),
+                    Some(format!("<ROOT>\\shims;{path}").as_str()),
                     "{mode}: {out}"
                 );
                 assert_eq!(out.contains("delayed-on"), mode == "ON", "{out}");
@@ -304,7 +312,10 @@ mod tests {
         fn cmd_startup_logging_failure_does_not_block_activation() {
             let path = r"C:\system";
             let out = startup("@echo off\r\ncall \"%VSM_TEST_HELPER%\"\r\nif errorlevel 1 exit /b 1\r\nset PATH\r\n", "OFF", path, ".EXE");
-            assert!(out.contains(&format!("PATH=<ROOT>\\shims;{path}")));
+            assert_eq!(
+                startup_path(&out),
+                Some(format!("<ROOT>\\shims;{path}").as_str())
+            );
         }
 
         #[test]
@@ -345,7 +356,10 @@ mod tests {
                 r"C:\system Java\bin;C:\Windows\System32",
                 ".EXE",
             );
-            assert!(out.contains(r"PATH=<ROOT>\shims;C:\system Java\bin;C:\Windows\System32"));
+            assert_eq!(
+                startup_path(&out),
+                Some(r"<ROOT>\shims;C:\system Java\bin;C:\Windows\System32")
+            );
             assert_eq!(out.matches("<ROOT>").count(), 1);
         }
     }

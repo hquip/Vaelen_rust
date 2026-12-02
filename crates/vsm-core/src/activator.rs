@@ -545,9 +545,9 @@ pub(crate) mod tests {
             home.path().join("download 'xyz'/cli")
         };
         let body = if cfg!(windows) {
-            "@echo off\r\nif \"%3\"==\"exit42\" exit /b 42\r\necho HOME=%VSM_HOME%\r\necho ARGS=%*\r\n"
+            "@echo off\r\nif \"%3\"==\"exit42\" exit /b 42\r\nset VSM_HOME\r\necho ARGS=%*\r\n"
         } else {
-            "#!/bin/sh\nif [ \"$3\" = exit42 ]; then exit 42; fi\nprintf 'HOME=%s\\nARGS=%s\\n' \"$VSM_HOME\" \"$*\"\n"
+            "#!/bin/sh\nif [ \"$3\" = exit42 ]; then exit 42; fi\nprintf 'VSM_HOME=%s\\nARGS=%s\\n' \"$VSM_HOME\" \"$*\"\n"
         };
         write_executable(&cli, body);
         a.vsm_exe = cli.to_string_lossy().into_owned();
@@ -582,14 +582,14 @@ pub(crate) mod tests {
             let stdout = String::from_utf8_lossy(&got.stdout);
             assert!(got.status.success(), "{mode}: {got:?}");
             for expected in [
-                format!("HOME={}", root.display()),
+                format!("VSM_HOME={}", root.display()),
                 "ARGS=exec java -version".into(),
                 "ARGS=which java".into(),
                 "FAILURE_CODE=42".into(),
                 format!("ORIGINAL_HOME={}", other.display()),
             ] {
                 assert!(
-                    stdout.contains(&expected),
+                    stdout.lines().any(|line| line == expected),
                     "{mode}: missing {expected:?} in {stdout}"
                 );
             }
