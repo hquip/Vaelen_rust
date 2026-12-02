@@ -18,6 +18,8 @@ pub(crate) struct FakeDriver {
     pub cancel: Mutex<Option<CancellationToken>>,
     /// Cancels the request while stopping, as if the client died mid-shutdown.
     pub cancel_on_stop: Mutex<bool>,
+    /// Time a cancelled stop takes to finish shutting down.
+    pub slow_stop: Mutex<std::time::Duration>,
 }
 
 impl Driver for FakeDriver {
@@ -68,6 +70,7 @@ impl Driver for FakeDriver {
             if let Some(cancel) = self.cancel.lock().unwrap().as_ref() {
                 cancel.cancel();
             }
+            std::thread::sleep(*self.slow_stop.lock().unwrap());
             if let Some(err) = ctx.err() {
                 return Err(err);
             }
