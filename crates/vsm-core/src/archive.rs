@@ -215,7 +215,17 @@ pub(crate) fn archive_symlink(root: &Dir, name: &Path, target: &str) -> Result<(
     }
     let target_path: PathBuf = target.split('/').collect();
     // Never replace existing entries, and never silently discard a failed link.
+    #[cfg(unix)]
     root.symlink_contents(&target_path, name)?;
+    #[cfg(windows)]
+    {
+        let resolved = link_dir.join(&target_path);
+        if root.symlink_metadata(&resolved).is_ok_and(|m| m.is_dir()) {
+            root.symlink_dir(&target_path, name)?;
+        } else {
+            root.symlink_file(&target_path, name)?;
+        }
+    }
     Ok(())
 }
 
