@@ -23,10 +23,12 @@ hex.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 sha2.workspace = true
+object.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 xz2.workspace = true
 zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+junction.workspace = true
 windows-sys.workspace = true
