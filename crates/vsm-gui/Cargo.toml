@@ -18,6 +18,7 @@ tauri-plugin-opener.workspace = true
 vsm-buildinfo = { path = "../vsm-buildinfo" }
 vsm-config = { path = "../vsm-config" }
 vsm-core = { path = "../vsm-core" }
+vsm-database = { path = "../vsm-database" }
 vsm-logging = { path = "../vsm-logging" }
 vsm-mcpconfig = { path = "../vsm-mcpconfig" }
 vsm-mcpserver = { path = "../vsm-mcpserver" }

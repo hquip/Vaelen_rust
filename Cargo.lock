@@ -4746,14 +4746,22 @@ name = "vsm-database"
 version = "1.2.3"
 dependencies = [
  "anyhow",
+ "fs2",
+ "getrandom 0.4.3",
+ "hex",
+ "regex",
+ "rustix",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.21",
  "vsm-config",
  "vsm-core",
  "vsm-logging",
  "vsm-mcpserver",
  "vsm-plugin",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4772,6 +4780,7 @@ dependencies = [
  "vsm-buildinfo",
  "vsm-config",
  "vsm-core",
+ "vsm-database",
  "vsm-logging",
  "vsm-mcpconfig",
  "vsm-mcpserver",

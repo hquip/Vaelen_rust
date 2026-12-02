@@ -19,7 +19,7 @@ use vsm_core::project::{find_project, init_project, paths_for_directory};
 use vsm_core::safety::{clean_path, same_dir};
 use vsm_core::{Activator, Installer, Paths, Registry, Resolver, SystemVersion};
 use vsm_mcpserver::server::CancellationToken;
-use vsm_plugin::registry::{detect_commands, get, is_service_tool, names};
+use vsm_plugin::registry::{detect_commands, get, names};
 use vsm_plugin::support::support;
 use vsm_plugin::{go_os, Plugin, Target, ToolSupport};
 
@@ -29,7 +29,7 @@ use crate::bridge::{arguments, emit};
 pub(crate) use tests::{isolated_home, test_app};
 
 pub const NO_PROJECT_DIR: &str = "请先选择项目目录：版本会写入该目录的 .tool-versions";
-const BUSY: &str = "另一项操作正在进行，请等当前操作完成后再试";
+pub(crate) const BUSY: &str = "另一项操作正在进行，请等当前操作完成后再试";
 const RELEASES: &str = "https://github.com/hquip/Vaelen_rust/releases";
 
 #[derive(Clone)]
@@ -40,6 +40,7 @@ struct State {
     mutation: Mutex<()>,
     cli_preparing: AtomicBool,
     task_cancel: Mutex<Option<CancellationToken>>,
+    database_cancel: Mutex<Option<CancellationToken>>,
     #[cfg(test)]
     home_override: Option<PathBuf>,
 }
@@ -74,6 +75,7 @@ impl App {
             mutation: Mutex::new(()),
             cli_preparing: AtomicBool::new(false),
             task_cancel: Mutex::new(None),
+            database_cancel: Mutex::new(None),
             #[cfg(test)]
             home_override: None,
         }))
@@ -146,6 +148,10 @@ impl App {
 
     pub(crate) fn task_cancel(&self) -> &Mutex<Option<CancellationToken>> {
         &self.0.task_cancel
+    }
+
+    pub(crate) fn database_cancel(&self) -> &Mutex<Option<CancellationToken>> {
+        &self.0.database_cancel
     }
 
     fn status(&self) -> Result<Vec<ToolStatus>> {
@@ -268,10 +274,8 @@ impl App {
 
     fn uninstall(&self, tool: &str, version: &str) -> Result<()> {
         let _guard = self.begin()?;
-        if is_service_tool(tool) {
-            bail!("{}", crate::database::UNAVAILABLE);
-        }
         let c = self.components()?;
+        let _database_guard = vsm_database::guard_uninstall(&c.paths, tool, version)?;
         c.installer.uninstall(tool, version)?;
         c.refresh_shims()
     }
@@ -524,7 +528,7 @@ impl App {
             | "DatabaseStart"
             | "DatabaseStop"
             | "DatabaseUse"
-            | "CancelDatabaseOperation" => bail!("{}", crate::database::UNAVAILABLE),
+            | "CancelDatabaseOperation" => self.database_command(Some(window), method, args),
             _ => bail!("未知应用操作：{method}"),
         }
     }

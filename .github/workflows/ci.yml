@@ -44,3 +44,38 @@ jobs:
       - name: Smoke test the CLI
         shell: bash
         run: cargo run -q -p vsm -- --version
+
+  database-docker:
+    name: database Docker (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [postgres, mysql, mariadb, redis, valkey]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Switch real database versions and verify both datasets survive
+        env:
+          VSM_TEST_DATABASE_DOCKER: '1'
+          VSM_TEST_DATABASE_ENGINE: ${{ matrix.engine }}
+        run: cargo test -p vsm-database --lib integration_test::database_docker_integration -- --exact --nocapture
+
+  database-native:
+    name: database native (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [postgres, mysql, mariadb, redis, valkey]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Prepare native server binaries and run the lifecycle test
+        env:
+          VSM_TEST_DATABASE_ENGINE: ${{ matrix.engine }}
+        run: bash scripts/test-database-native.sh
