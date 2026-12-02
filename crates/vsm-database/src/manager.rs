@@ -40,6 +40,8 @@ pub struct Manager {
     pub(crate) runner: Option<Runner>,
     pub(crate) driver_factory: Option<DriverFactory>,
     secrets: Mutex<HashSet<String>>,
+    /// Budget for each phase of a switch that must outlive request cancellation.
+    pub(crate) settle_timeout: Duration,
 }
 
 impl Manager {
@@ -51,6 +53,7 @@ impl Manager {
             runner: None,
             driver_factory: None,
             secrets: Mutex::default(),
+            settle_timeout: Duration::from_secs(60),
         }
     }
 
@@ -292,12 +295,14 @@ impl Manager {
         let running = self.driver(&old).running(self, ctx, &old)?;
         if running {
             self.progress(&format!("正在停止旧版本 {}", old.version));
-            // Once shutdown begins, settle it (and any restore) under a bounded
-            // context that survives cancellation of the request itself.
-            let settle = Context::background().with_timeout(Duration::from_secs(60));
+            // Once shutdown begins, settle it under a bounded context that survives
+            // cancellation of the request itself.
+            let settle = Context::background().with_timeout(self.settle_timeout);
             let stopped = self.driver(&old).stop(self, &settle, &old);
             if let Some(err) = stopped.err().or_else(|| ctx.err()) {
-                if let Err(restore) = self.driver(&old).start(self, &settle, &mut old) {
+                // Restoring gets its own budget, whatever the shutdown used up.
+                let restore_ctx = Context::background().with_timeout(self.settle_timeout);
+                if let Err(restore) = self.driver(&old).start(self, &restore_ctx, &mut old) {
                     return Err(anyhow!("切换失败: {err:#}；恢复旧服务失败: {restore:#}"));
                 }
                 let _ = self.save(&old);
@@ -310,9 +315,13 @@ impl Manager {
             if let Err(err) = self.driver(&next).start(self, ctx, &mut next) {
                 old.versions
                     .insert(next.version.clone(), next.current().clone());
-                let cleanup = Context::background().with_timeout(Duration::from_secs(60));
+                let cleanup = Context::background().with_timeout(self.settle_timeout);
                 let _ = self.driver(&next).stop(self, &cleanup, &next);
-                if let Err(restore) = self.driver(&old).start(self, &cleanup, &mut old) {
+                if let Err(restore) = self.driver(&old).start(
+                    self,
+                    &Context::background().with_timeout(self.settle_timeout),
+                    &mut old,
+                ) {
                     return Err(anyhow!("切换失败: {err:#}；恢复旧服务失败: {restore:#}"));
                 }
                 let _ = self.save(&old);
@@ -321,9 +330,10 @@ impl Manager {
         }
         if let Err(err) = self.save(&next) {
             if running {
-                let rollback = Context::background().with_timeout(Duration::from_secs(60));
+                let rollback = Context::background().with_timeout(self.settle_timeout);
                 let _ = self.driver(&next).stop(self, &rollback, &next);
-                let _ = self.driver(&old).start(self, &rollback, &mut old);
+                let restore = Context::background().with_timeout(self.settle_timeout);
+                let _ = self.driver(&old).start(self, &restore, &mut old);
                 let _ = self.save(&old);
             }
             return Err(err);
@@ -655,6 +665,24 @@ mod tests {
             "old server left stopped: {i:?}"
         );
         assert!(!f.events.lock().unwrap().iter().any(|e| e == "start 18"));
+    }
+
+    #[test]
+    fn restore_after_slow_cancelled_shutdown_gets_its_own_time_limit() {
+        let (_dir, mut m, f) = fake_manager();
+        m.settle_timeout = Duration::from_millis(300);
+        configure_test(&m);
+        m.start(&Context::background(), "dev").unwrap();
+        let (ctx, token) = Context::background().with_cancel();
+        *f.cancel.lock().unwrap() = Some(token);
+        *f.cancel_on_stop.lock().unwrap() = true;
+        *f.slow_stop.lock().unwrap() = Duration::from_millis(400);
+        let err = m.switch(&ctx, "dev", "18").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("已恢复旧版本"),
+            "restore starved: {err:#}"
+        );
+        assert_eq!(*f.active.lock().unwrap(), "17", "old server left stopped");
     }
 
     #[test]
