@@ -10,7 +10,16 @@ use std::{
     path::Path,
 };
 
-pub(crate) fn acquire_update_lock(directory: &Path) -> Result<File> {
+pub(crate) struct UpdateLock(File);
+
+impl Drop for UpdateLock {
+    fn drop(&mut self) {
+        // Closing the file alone can leave a Unix flock held by a forked child.
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
+pub(crate) fn acquire_update_lock(directory: &Path) -> Result<UpdateLock> {
     let mut options = OpenOptions::new();
     options.create(true).truncate(false).read(true).write(true);
     #[cfg(unix)]
@@ -22,5 +31,17 @@ pub(crate) fn acquire_update_lock(directory: &Path) -> Result<File> {
         .open(directory.join(".vsm-update.lock"))
         .context("更新目录不可写")?;
     lock_update_file(&file).context("已有更新或配套 CLI 准备任务")?;
-    Ok(file)
+    Ok(UpdateLock(file))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn update_lock_releases_even_if_file_descriptor_is_duplicated() {
+    let directory = tempfile::tempdir().unwrap();
+    let lock = acquire_update_lock(directory.path()).unwrap();
+    let duplicate = lock.0.try_clone().unwrap();
+    assert!(acquire_update_lock(directory.path()).is_err());
+    drop(lock);
+    drop(acquire_update_lock(directory.path()).unwrap());
+    drop(duplicate);
 }
