@@ -1251,7 +1251,7 @@ fn cmd_global_selection_changes_in_same_running_session() {
         &["use", "-g", "java", "17.0.14"],
     ));
     let startup = cwd.path().join("same-session.cmd");
-    fs::write(&startup, "@echo off\r\n\"%VSM_TEST_CLI%\" use -g java 17.0.14\r\ncall java -version\r\n\"%VSM_TEST_CLI%\" use -g java 21.0.1\r\ncall java -version\r\n\"%VSM_TEST_CLI%\" use -g java 17.0.14\r\ncall java -version\r\n").unwrap();
+    fs::write(&startup, "@echo off\r\n\"%VSM_TEST_CLI%\" use -g java 17.0.14 || exit /b 21\r\ncall java -version || exit /b 22\r\n\"%VSM_TEST_CLI%\" use -g java 21.0.1 || exit /b 23\r\ncall java -version || exit /b 24\r\n\"%VSM_TEST_CLI%\" use -g java 17.0.14 || exit /b 25\r\ncall java -version || exit /b 26\r\n").unwrap();
     let path = std::env::join_paths(
         [
             home.path().join("shims"),
@@ -1263,7 +1263,9 @@ fn cmd_global_selection_changes_in_same_running_session() {
         )),
     )
     .unwrap();
-    let shell = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+    let shell = Path::new(&std::env::var_os("SystemRoot").unwrap())
+        .join("System32")
+        .join("cmd.exe");
     let directory = vsm_core::project::project_directory(cwd.path()).unwrap();
     let result = Command::new(shell)
         .current_dir(&directory)
