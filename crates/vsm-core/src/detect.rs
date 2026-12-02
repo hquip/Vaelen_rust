@@ -50,6 +50,12 @@ impl SystemVersion {
 }
 
 static VERSION_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(\.\d+)+").unwrap());
+/// Quoted `java -version` banner: keeps legacy update suffixes (`1.8.0_392`)
+/// and feature-only releases (`17`, `21-ea`).
+static JAVA_VERSION_BANNER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)^(?:java|openjdk) version "(\d+(?:\.\d+)*(?:_\d+)?(?:[-+][0-9A-Za-z.-]+)?)""#)
+        .unwrap()
+});
 
 /// Discovers language runtimes already on the machine: every PATH directory with
 /// every executable suffix (several versions of one language side by side,
@@ -641,6 +647,11 @@ fn run_version_probe(
                 }
             }
         }
+        if tool == "java" {
+            if let Some(m) = JAVA_VERSION_BANNER.captures(&text) {
+                return Ok(java_release_identity(&m[1], &text));
+            }
+        }
         if let Some(pattern) = specific_probe_pattern(tool) {
             if let Some(m) = pattern.captures(&text) {
                 return Ok(m[1].to_owned());
@@ -662,6 +673,31 @@ fn run_version_probe(
     Err(anyhow!(
         last_err.unwrap_or_else(|| "版本命令未返回可识别的版本号".into())
     ))
+}
+
+/// Maps legacy `1.8.0_<update>` banners to the identity the Java plugin gives
+/// managed Java 8 installs (`8.0.<update>+<build>`), so `_<update>` is not
+/// read as a prerelease. Other underscore updates become a dotted component.
+fn java_release_identity(version: &str, banner: &str) -> String {
+    static JAVA8_BUILD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\(build 1\.8\.0_(\d+)-b(\d+)\)").unwrap());
+    let Some(update) = version.strip_prefix("1.8.0_").filter(|u| is_digits(u)) else {
+        return version.replace('_', ".");
+    };
+    let update = update.trim_start_matches('0');
+    let update = if update.is_empty() { "0" } else { update };
+    let build = JAVA8_BUILD
+        .captures_iter(banner)
+        .find(|m| m[1].trim_start_matches('0') == update.trim_start_matches('0'))
+        .and_then(|m| m[2].parse::<u32>().ok());
+    match build {
+        Some(build) => format!("8.0.{update}+{build}"),
+        None => format!("8.0.{update}"),
+    }
+}
+
+fn is_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn truncate_bytes(text: &mut String, limit: usize) {
