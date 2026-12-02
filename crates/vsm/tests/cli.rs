@@ -29,6 +29,20 @@ fn executable(dir: &Path, name: &str) -> std::path::PathBuf {
     dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 
+fn node_executable(install: &Path) -> std::path::PathBuf {
+    executable(
+        &install.join(if cfg!(windows) { "" } else { "bin" }),
+        "node",
+    )
+}
+
+fn assert_same_path(actual: &str, expected: &Path) {
+    assert_eq!(
+        Path::new(actual).canonicalize().unwrap(),
+        expected.canonicalize().unwrap()
+    );
+}
+
 fn write_executable(path: &Path, contents: impl AsRef<[u8]>) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, contents).unwrap();
@@ -426,7 +440,7 @@ fn cli_end_to_end() {
 fn help_flags_reach_child_commands() {
     let home = tempdir().unwrap();
     let cwd = tempdir().unwrap();
-    let child = executable(&home.path().join("installs/node/1.0.0/bin"), "node");
+    let child = node_executable(&home.path().join("installs/node/1.0.0"));
     write_executable(&child, fs::read(env!("CARGO_BIN_EXE_vsm")).unwrap());
     fs::write(home.path().join(".tool-versions"), "node 1.0.0\n").unwrap();
     for args in [
@@ -478,7 +492,7 @@ fn install_root_cli_protects_selections_and_reports_restored_default() {
     let restored = stdout(run(&["install-root", "default"]));
     assert!(restored.contains(home.path().join("installs").to_str().unwrap()));
     assert!(!restored.contains(empty.to_str().unwrap()));
-    assert!(stdout(run(&["which", "java"])).contains(tool.to_str().unwrap()));
+    assert_same_path(stdout(run(&["which", "java"])).trim(), &tool);
 }
 
 #[test]
@@ -731,13 +745,13 @@ fn cli_adopts_named_path_outside_path() {
         "office-maven",
     ]));
     stdout(run(&["use", "-g", "maven", "office-maven"]));
-    assert!(stdout(run(&["which", "maven"])).contains(
-        home.path()
+    assert_same_path(
+        stdout(run(&["which", "maven"])).trim(),
+        &home
+            .path()
             .join("installs/maven/office-maven/bin")
-            .join(name)
-            .to_str()
-            .unwrap()
-    ));
+            .join(name),
+    );
     for args in [
         &["adopt", "--all", "extra"][..],
         &["adopt", "maven", "--path"],
@@ -919,10 +933,7 @@ fn mcp_manages_only_its_bound_project() {
         )["isError"],
         true
     );
-    let target = executable(
-        &root.path().join(".vsm/env/installs/node/1.0.0/bin"),
-        "node",
-    );
+    let target = node_executable(&root.path().join(".vsm/env/installs/node/1.0.0"));
     rust_fixture(
         &target,
         r#"fn main() {
@@ -1238,13 +1249,14 @@ fn cmd_global_selection_changes_in_same_running_session() {
     )
     .unwrap();
     let shell = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+    let directory = vsm_core::project::project_directory(cwd.path()).unwrap();
     let output = stdout(
         Command::new(shell)
-            .current_dir(cwd.path())
+            .current_dir(&directory)
             .env("VSM_HOME", home.path())
             .env("PATH", path)
             .env("VSM_TEST_CLI", env!("CARGO_BIN_EXE_vsm"))
-            .env("VSM_PROJECT_BOUNDARY", cwd.path().canonicalize().unwrap())
+            .env("VSM_PROJECT_BOUNDARY", &directory)
             .env_remove("VSM_JAVA_VERSION")
             .raw_arg(format!("/D /V:OFF /S /C \"\"{}\"\"", startup.display()))
             .output()
@@ -1284,9 +1296,11 @@ fn global_switch_in_real_powershell() {
         }
     });
     let args = ["env", "powershell"];
-    let assert_home = |output: &str, version| {
-        let target = home.path().join(format!("installs/java/{version}"));
-        assert!(output.contains(target.to_str().unwrap()), "{output}");
+    let assert_home = |actual: &str, version: &str| {
+        assert_same_path(
+            actual,
+            &home.path().join(format!("installs/java/{version}")),
+        );
     };
     for (scope, version) in [
         (Some("-g"), "17.0.12"),
@@ -1299,15 +1313,24 @@ fn global_switch_in_real_powershell() {
             .chain(["java", version])
             .collect::<Vec<_>>();
         stdout(invoke(home.path(), cwd.path(), &args_use));
-        assert_home(&stdout(invoke(home.path(), cwd.path(), &args)), version);
+        let output = stdout(invoke(home.path(), cwd.path(), &args));
+        let actual = output
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("$env:JAVA_HOME = '")
+                    .and_then(|path| path.strip_suffix('\''))
+            })
+            .unwrap();
+        assert_home(actual, version);
     }
     let Some(ref mut shell) = shell else { return };
     fs::remove_file(cwd.path().join(".tool-versions")).unwrap();
+    let directory = vsm_core::project::project_directory(cwd.path()).unwrap();
     let result = stdout(
         shell
-            .current_dir(cwd.path())
+            .current_dir(&directory)
             .env("VSM_HOME", home.path())
-            .env("VSM_PROJECT_BOUNDARY", cwd.path().canonicalize().unwrap())
+            .env("VSM_PROJECT_BOUNDARY", &directory)
             .env("VSM_TEST_CLI", env!("CARGO_BIN_EXE_vsm"))
             .args([
                 "-NoProfile",
@@ -1340,7 +1363,10 @@ $null=prompt
         ("PROJECT=", "17.0.12"),
     ] {
         assert_home(
-            result.lines().find(|line| line.starts_with(label)).unwrap(),
+            result
+                .lines()
+                .find_map(|line| line.strip_prefix(label))
+                .unwrap(),
             version,
         );
     }
@@ -1368,7 +1394,7 @@ fn real_ide_venv_keeps_python_and_pip_after_shell_refresh() {
     let base_exe = base["executable"].as_str().unwrap();
     let home = tempdir().unwrap();
     let cwd = tempdir().unwrap();
-    let cwd = cwd.path().canonicalize().unwrap();
+    let cwd = vsm_core::project::project_directory(cwd.path()).unwrap();
     let sterile = |cmd: &mut Command| {
         for (key, _) in std::env::vars_os() {
             let name = key.to_string_lossy();
@@ -1471,7 +1497,7 @@ exit /b %errorlevel%
 "%VSM_TEST_CLI%" env cmd > refresh.cmd || exit /b 31
 call refresh.cmd
 "#.replace('\n', "\r\n")).unwrap();
-        shell.args(["/D", "/V:OFF", "/C"]).arg(file);
+        shell.args(["/D", "/V:OFF", "/C", "fixture.cmd"]);
     } else {
         shell.args([
             "--noprofile",

@@ -5,3 +5,4 @@ Thumbs.db
 /.vsm/
 /.vsmtest/
 /dist/
+/crates/vsm-gui/gen/
