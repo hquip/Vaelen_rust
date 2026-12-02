@@ -361,9 +361,7 @@ impl Client {
             {
                 headers.remove(header::HOST);
             }
-            let mut referer = target;
-            referer.set_fragment(None);
-            headers.insert(header::REFERER, HeaderValue::from_str(referer.as_str())?);
+            set_redirect_referer(&mut headers, &target, &next)?;
             request = if change_method {
                 headers.remove(header::CONTENT_LENGTH);
                 headers.remove(header::TRANSFER_ENCODING);
@@ -384,6 +382,17 @@ impl Client {
         }
         Err(anyhow!("too many redirects"))
     }
+}
+
+fn set_redirect_referer(headers: &mut HeaderMap, from: &Url, to: &Url) -> Result<()> {
+    if from.origin() == to.origin() {
+        let mut referer = from.clone();
+        referer.set_fragment(None);
+        headers.insert(header::REFERER, HeaderValue::from_str(referer.as_str())?);
+    } else {
+        headers.remove(header::REFERER);
+    }
+    Ok(())
 }
 
 fn same_domain(from: &Url, to: &Url) -> bool {
@@ -447,6 +456,33 @@ impl RequestBuilder {
 mod tests {
     use super::*;
     use crate::{route_for_url, test_env::TestEnv};
+
+    #[test]
+    fn cross_origin_redirect_drops_referer() {
+        let from =
+            Url::parse("https://example.test/private/path?signature=private#fragment").unwrap();
+        for to in [
+            "https://different.test/payload",
+            "https://downloads.example.test/payload",
+            "https://example.test:8443/payload",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::REFERER,
+                HeaderValue::from_str(from.as_str()).unwrap(),
+            );
+            set_redirect_referer(&mut headers, &from, &Url::parse(to).unwrap()).unwrap();
+            assert!(!headers.contains_key(header::REFERER), "{to}");
+        }
+
+        let mut headers = HeaderMap::new();
+        let to = Url::parse("https://example.test:443/payload").unwrap();
+        set_redirect_referer(&mut headers, &from, &to).unwrap();
+        assert_eq!(
+            headers[header::REFERER],
+            "https://example.test/private/path?signature=private"
+        );
+    }
 
     #[test]
     fn normalize() {

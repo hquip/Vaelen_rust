@@ -267,6 +267,7 @@ fn no_proxy(target: &Url) -> bool {
     if is_loopback(host) {
         return true;
     }
+    let host_ip = parse_ip(host);
     let bypass = first_env(&["NO_PROXY", "no_proxy"]).to_ascii_lowercase();
     bypass.split(',').map(str::trim).any(|mut entry| {
         if entry == "*" {
@@ -275,7 +276,7 @@ fn no_proxy(target: &Url) -> bool {
         if entry
             .parse::<IpNet>()
             .ok()
-            .is_some_and(|network| parse_ip(host).is_some_and(|ip| network.contains(&ip)))
+            .is_some_and(|network| host_ip.is_some_and(|ip| network.contains(&ip)))
         {
             return true;
         }
@@ -289,6 +290,9 @@ fn no_proxy(target: &Url) -> bool {
                 }
                 entry = name;
             }
+        }
+        if let Some(entry_ip) = parse_ip(entry) {
+            return host_ip == Some(entry_ip);
         }
         let subdomains = entry.starts_with('.') || entry.starts_with("*.");
         let name = entry.strip_prefix('*').unwrap_or(entry);
@@ -359,6 +363,27 @@ mod tests {
         net::{Shutdown, TcpListener},
         sync::{atomic::AtomicUsize, OnceLock},
     };
+
+    #[test]
+    fn no_proxy_matches_ipv6_literals_by_address_and_port() {
+        let _env = TestEnv::new();
+        let target = Url::parse("https://[2001:db8::1]/payload").unwrap();
+        for (entry, bypasses) in [
+            ("2001:db8::1", true),
+            ("[2001:db8::1]", true),
+            ("2001:0DB8:0:0:0:0:0:1", true),
+            ("[2001:0db8:0:0:0:0:0:1]:443", true),
+            ("[2001:db8::1]:8443", false),
+            ("2001:db8::2", false),
+            ("2001:db8::/32", true),
+        ] {
+            env::set_var("NO_PROXY", entry);
+            assert_eq!(no_proxy(&target), bypasses, "{entry}");
+        }
+        env::set_var("NO_PROXY", "[2001:db8::1]:8443");
+        let target = Url::parse("https://[2001:db8::1]:8443/payload").unwrap();
+        assert!(no_proxy(&target));
+    }
 
     fn listener() -> TcpListener {
         TcpListener::bind("127.0.0.1:0").unwrap()
