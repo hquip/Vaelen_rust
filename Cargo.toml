@@ -52,7 +52,7 @@ tar = "0.4"
 tempfile = "3"
 junction = "1"
 url = "2"
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
 xz2 = "0.1"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 
