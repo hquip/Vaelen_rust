@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vsm-buildinfo",
+    "crates/vsm-logging",
+    "crates/vsm-netcfg",
+    "crates/vsm-mcpserver",
+    "crates/vsm-mcpconfig",
+    "crates/vsm-config",
+    "crates/vsm-plugin",
+    "crates/vsm-core",
+    "crates/vsm-database",
+    "crates/vsm-updater",
+    "crates/vsm",
+    "crates/vsm-gui",
+]
+default-members = ["crates/vsm"]
+
+[workspace.package]
+version = "1.2.3"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/hquip/Vaelen_rust"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+thiserror = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

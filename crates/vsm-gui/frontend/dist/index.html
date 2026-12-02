@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VSM</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="VSM"><path d="M12 1.6 L21.5 7 V17 L12 22.4 L2.5 17 V7 Z" fill="#5b8cff" stroke="#7aa2ff" stroke-width="1" stroke-linejoin="round"/><text x="12" y="16.4" text-anchor="middle" font-size="12" font-weight="800" fill="#ffffff" font-family="Segoe UI, sans-serif">V</text></svg></span>
+      <div class="brand-text">
+        <h1>VSM <span id="appVersion" class="app-version"></span></h1>
+        <p>多语言版本管理器</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span id="stat" class="stat"></span>
+      <select id="themeSel" class="mirror-sel" title="主题配色">
+        <option value="dark">主题: 深蓝</option>
+        <option value="midnight">主题: 纯黑</option>
+        <option value="emerald">主题: 祖母绿</option>
+        <option value="violet">主题: 紫罗兰</option>
+        <option value="amber">主题: 琥珀</option>
+        <option value="rose">主题: 玫红</option>
+        <option value="light">主题: 浅色</option>
+      </select>
+      <select id="mirrorSel" class="mirror-sel" title="下载镜像">
+        <option value="auto">镜像: 自动</option>
+        <option value="off">镜像: 关闭</option>
+        <option value="cn">镜像: 国内</option>
+        <option value="custom">镜像: 自定义</option>
+      </select>
+      <button id="proxyBtn" class="ghost-btn" title="网络代理">🌐 代理</button>
+      <button id="detectBtn" class="ghost-btn">🔎 系统检测</button>
+      <button id="pathBtn" class="ghost-btn">⚡ 激活PATH</button>
+      <button id="refreshBtn" class="ghost-btn">↻ 刷新</button>
+    </div>
+  </header>
+
+  <section id="activationReport" class="activation-report hidden" aria-live="polite">
+    <div class="activation-report-head"><strong id="activationReportTitle"></strong><button id="activationReportClose" class="mini">收起</button></div>
+    <p id="activationReportMessage"></p>
+    <div id="activationReportProblems"></div>
+    <div id="activationCurrentCmd" class="hidden"><p>已有 cmd 仍运行旧版本时，在那个 cmd 执行一次；后续全局切换无需重复执行：</p><code id="activationCurrentCmdText"></code><button id="activationCurrentCmdCopy" class="mini">复制当前 cmd 激活命令</button></div>
+    <div class="activation-report-actions"><button id="activationReportRetry" class="mini">重新验证</button><button id="activationReportCopy" class="mini">复制诊断信息</button></div>
+    <details><summary>查看诊断详情</summary><pre id="activationReportDetails"></pre></details>
+  </section>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-project">
+        <div class="sidebar-project-head"><span class="foot-label">项目环境与 AI</span><span class="sidebar-project-count">3 项</span></div>
+        <div class="project-tool-list">
+          <button id="projectEnvBtn" class="project-tool" title="选择项目、初始化独立环境，并连接 AI 客户端">
+            <span class="project-tool-icon project-tool-icon-ai">AI</span>
+            <span class="project-tool-copy"><strong>隔离环境 / MCP</strong><small>绑定项目并连接 AI</small></span><span class="project-tool-arrow" aria-hidden="true">›</span>
+          </button>
+          <button id="workbenchBtn" class="project-tool" title="工具链锁定、项目配置、任务和工具目录">
+            <span class="project-tool-icon project-tool-icon-work">◆</span>
+            <span class="project-tool-copy"><strong>项目工作台</strong><small>配置、锁定与任务</small></span><span class="project-tool-arrow" aria-hidden="true">›</span>
+          </button>
+          <button id="databaseBtn" class="project-tool" title="管理数据库版本和本机实例">
+            <span class="project-tool-icon project-tool-icon-db">DB</span>
+            <span class="project-tool-copy"><strong>数据库版本 / 实例</strong><small>Docker 或本机原生</small></span><span class="project-tool-arrow" aria-hidden="true">›</span>
+          </button>
+        </div>
+      </div>
+      <div class="filter-wrap">
+        <span class="filter-icon">🔍</span>
+        <input id="filter" class="filter" placeholder="过滤语言…" autocomplete="off" />
+      </div>
+      <div id="toolList" class="tool-scroll"></div>
+      <div id="installRootWrap" class="sidebar-foot" title="安装根目录（所有版本存放处）">
+        <span class="foot-icon">📦</span>
+        <div class="foot-text">
+          <span class="foot-label">安装目录 <button id="setRootBtn" class="foot-edit">改</button></span>
+          <span id="installRoot" class="foot-path">~/.vsm/installs</span>
+        </div>
+      </div>
+      <div id="dataDirWrap" class="sidebar-foot" title="VSM 数据目录">
+        <span class="foot-icon">🗂</span>
+        <div class="foot-text">
+          <span class="foot-label">数据目录</span>
+          <span id="dataDir" class="foot-path">~/.vsm</span>
+        </div>
+      </div>
+      <div class="sidebar-foot sidebar-actions"><button id="updateBtn" class="ghost-btn">检查 VSM 更新</button><button id="logsBtn" class="ghost-btn">日志</button></div>
+    </aside>
+
+    <main id="detail" class="detail">
+      <div class="placeholder">
+        <div class="ph-logo">⬡</div>
+        <p class="ph-title">选择一门语言开始</p>
+        <p class="ph-sub">从左侧列表挑选运行时，管理它的安装与版本切换</p>
+      </div>
+    </main>
+  </div>
+
+  <div id="cliPreparation" class="cli-preparation hidden" role="status" aria-live="polite">
+    <strong>正在准备 VSM 运行组件</strong>
+    <span id="cliPreparationText"></span>
+    <progress id="cliPreparationBar" max="100"></progress>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <div id="manualRuntimeModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="manualRuntimeTitle">
+    <div class="modal-card project-env-card">
+      <h3 id="manualRuntimeTitle" class="modal-title">添加已有运行时</h3>
+      <div class="project-env-body">
+        <p class="project-hint">选择语言，再指定安装目录或主命令文件。可添加不在 PATH 的版本，也可选择 Conda 环境目录；纳管只创建链接，保留原安装与依赖。</p>
+        <label class="project-field-label" for="manualRuntimeTool">语言 / 工具</label>
+        <select id="manualRuntimeTool" class="modal-input"></select>
+        <label class="project-field-label" for="manualRuntimePath">安装目录或主命令路径</label>
+        <div class="project-dir-row"><input id="manualRuntimePath" class="modal-input project-dir" placeholder="例如 D:\miniconda3\envs\science 或 /opt/maven/bin/mvn" /><button id="manualRuntimePick" class="ghost-btn">选择目录</button></div>
+        <label id="manualRuntimeAliasLabel" class="project-field-label" for="manualRuntimeAlias">管理标识（可选）</label>
+        <input id="manualRuntimeAlias" class="modal-input" placeholder="留空自动生成；相同版本的不同安装可分别命名" />
+        <p id="manualRuntimeHint" class="project-hint">标识可用于「设为本目录 / 全局」。Conda 环境默认使用独立标识，避免同版本的不同依赖环境混在一起。</p>
+        <pre id="manualRuntimePreview" class="project-commands hidden"></pre>
+        <p id="manualRuntimeError" class="project-error hidden" role="alert"></p>
+      </div>
+      <div class="modal-actions"><button id="manualRuntimeInspect" class="ghost-btn">检测路径</button><button id="manualRuntimeAdopt" class="primary-btn" disabled>确认纳管</button><span class="modal-spacer"></span><button id="manualRuntimeClose" class="ghost-btn">关闭</button></div>
+    </div>
+  </div>
+
+  <div id="logsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="logsTitle">
+    <div class="modal-card logs-card">
+      <h3 id="logsTitle" class="modal-title">运行日志</h3>
+      <p class="modal-sub">查看最近 200 条记录。导出包含全部保留日志，可用于反馈安装、下载和更新问题。</p>
+      <div class="logs-toolbar">
+        <label for="logsLevel">显示级别</label>
+        <select id="logsLevel" class="mirror-sel">
+          <option value="">全部</option><option value="debug">调试及以上</option><option value="info">信息及以上</option><option value="warn">警告及以上</option><option value="error">仅错误</option>
+        </select>
+        <button id="logsRefresh" class="ghost-btn">刷新</button>
+      </div>
+      <p id="logsLocation" class="project-hint"></p>
+      <p id="logsStatus" class="project-hint" role="status"></p>
+      <pre id="logsText" class="project-commands logs-output" tabindex="0" aria-label="日志内容"></pre>
+      <p id="logsError" class="project-error hidden" role="alert"></p>
+      <div id="logsClearConfirm" class="hidden">
+        <p class="project-hint">确认删除全部 VSM 日志？工具、项目环境和下载缓存会保留。</p>
+        <div class="logs-toolbar"><button id="logsConfirmClear" class="ghost-btn">确认清理</button><button id="logsCancelClear" class="ghost-btn">取消</button></div>
+      </div>
+      <div class="modal-actions">
+        <button id="logsClear" class="ghost-btn">清理日志</button>
+        <button id="logsExport" class="primary-btn">导出日志</button>
+        <span class="modal-spacer"></span><button id="logsClose" class="ghost-btn">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="updateModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="updateTitle">
+    <div class="modal-card project-env-card">
+      <h3 id="updateTitle" class="modal-title">从 GitHub 更新 VSM</h3>
+      <p id="updateStatus" class="modal-sub" role="status">正在检查官方发布…</p>
+      <div id="updateProgress" class="update-progress hidden" aria-live="polite">
+        <div class="update-progress-row"><span id="updateStage">准备更新</span><span id="updatePercent"></span></div>
+        <progress id="updateProgressBar" max="100" value="0" aria-label="更新下载进度"></progress>
+        <p id="updateProgressDetails" class="project-hint"></p>
+      </div>
+      <div class="project-env-body"><pre id="updateNotes" class="project-commands"></pre></div>
+      <p id="updateError" class="project-error hidden" role="alert"></p>
+      <p class="project-hint">更新 GUI 与配套 CLI，验证 SHA256。项目环境和已安装语言保持原样，更新后请重新启动 VSM。</p>
+      <div class="modal-actions"><button id="updateCheck" class="ghost-btn">重新检查</button><span class="modal-spacer"></span><button id="updateClose" class="ghost-btn">关闭</button><button id="updateApply" class="primary-btn" disabled>下载并更新</button></div>
+    </div>
+  </div>
+
+  <div id="proxyModal" class="modal hidden">
+    <div class="modal-card">
+      <h3 class="modal-title">网络代理</h3>
+        <p class="modal-sub">支持 http / https / socks5。留空自动检测系统和本机代理；没有可用代理时，更新包尝试国内源。点“强制直连”跳过代理。</p>
+        <p id="proxyDetected" class="modal-sub" role="status"></p>
+      <input id="proxyInput" class="modal-input" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080" autocomplete="off" spellcheck="false" />
+      <div class="modal-actions">
+        <button id="proxyDirectBtn" class="ghost-btn">强制直连</button>
+          <button id="proxyAutoBtn" class="ghost-btn">自动检测</button>
+        <span class="modal-spacer"></span>
+        <button id="proxyCancelBtn" class="ghost-btn">取消</button>
+        <button id="proxySaveBtn" class="primary-btn">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="projectEnvModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="projectEnvTitle">
+    <div class="modal-card project-env-card">
+      <h3 id="projectEnvTitle" class="modal-title">项目环境与 AI</h3>
+      <p class="modal-sub">先选择代码所在的文件夹，再为这个项目配置工具和 AI。</p>
+      <div class="project-env-body">
+      <section class="project-section">
+        <h4>1. 选择项目</h4>
+        <div class="project-dir-row">
+          <span id="projectEnvDir" class="project-dir">尚未选择项目目录</span>
+          <button id="projectEnvPick" class="ghost-btn">选择项目目录</button>
+        </div>
+        <p id="projectEnvStatus" class="project-hint" role="status">正在读取项目状态…</p>
+      </section>
+      <section class="project-section">
+        <h4><label for="projectEnvMode">2. 配置环境</label></h4>
+        <select id="projectEnvMode" class="modal-input">
+          <option value="local">本地隔离（推荐）</option>
+          <option value="versions">共享工具，按项目选择版本</option>
+          <option value="docker">Docker 容器</option>
+        </select>
+        <p id="projectEnvModeHint" class="project-hint"></p>
+        <div id="projectEnvImageRow" class="hidden">
+          <label class="project-field-label" for="projectEnvImage">包含项目工具链的 Docker 镜像</label>
+          <input id="projectEnvImage" class="modal-input" placeholder="例如 golang:1.25.11" />
+        </div>
+        <div class="project-action-row">
+          <button id="projectEnvInit" class="primary-btn">为此项目初始化环境</button>
+          <button id="projectEnvTools" class="ghost-btn hidden">去选择语言和版本</button>
+        </div>
+        <div id="projectEnvNext" class="hidden">
+          <p class="project-hint">下一步：在左侧选择语言，安装所需版本并点击「设为本目录」。然后在此项目的终端中运行命令，例如：</p>
+          <pre id="projectEnvCommands" class="project-commands"></pre>
+        </div>
+      </section>
+      <section class="project-section">
+        <h4>3. 连接 AI（可选）</h4>
+        <p class="project-hint">选择你使用的客户端，生成对应格式的配置。连接后可让 AI「读取项目要求，使用对应版本运行测试」。</p>
+        <label class="project-field-label" for="projectMCPClient">AI 客户端</label>
+        <select id="projectMCPClient" class="modal-input"><option value="">正在加载客户端…</option></select>
+        <label class="project-readonly"><input id="projectMCPReadOnly" type="checkbox" /> 只读模式：仅查看环境和版本</label>
+        <p class="project-hint">保存位置：<span id="projectMCPLocation">选择客户端后显示</span></p>
+        <p id="projectMCPInstructions" class="project-hint"></p>
+        <p id="projectMCPToolsHint" class="project-hint">支持本地 stdio MCP 的客户端可连接此服务。</p>
+        <div class="project-action-row">
+          <button id="projectMCPGenerate" class="ghost-btn">生成 MCP 配置</button>
+          <button id="projectMCPCopy" class="ghost-btn hidden">复制配置</button>
+        </div>
+        <textarea id="projectMCPConfig" class="modal-input hidden" rows="7" readonly aria-label="MCP 配置"></textarea>
+      </section>
+      <p id="projectEnvError" class="project-error hidden" role="alert"></p>
+      </div>
+      <div class="modal-actions">
+        <span class="modal-spacer"></span>
+        <button id="projectEnvClose" class="ghost-btn">关闭</button>
+      </div>
+    </div>
+  </div>
+  <div id="workbenchModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="workbenchTitle">
+    <div class="modal-card workbench-card">
+      <h3 id="workbenchTitle" class="modal-title">项目工作台</h3>
+      <div class="project-dir-row"><span id="workbenchRoot" class="project-dir">请选择项目</span><button id="workbenchPick" class="ghost-btn">选择项目</button><button id="workbenchRefresh" class="ghost-btn">刷新</button></div>
+      <p id="workbenchStatus" class="project-hint" role="status"></p>
+      <div class="workbench-tabs" role="tablist"><button data-wb-tab="chain" class="ghost-btn">工具链与配置</button><button data-wb-tab="tasks" class="ghost-btn">项目任务</button><button data-wb-tab="catalog" class="ghost-btn">工具目录</button></div>
+      <div class="project-env-body workbench-body">
+        <section id="workbench-chain" class="workbench-pane">
+          <div class="project-action-row"><button id="workbenchConfigure" class="primary-btn">生成 vsm.json</button><button id="workbenchEdit" class="ghost-btn">查看 / 编辑配置</button></div>
+          <div id="workbenchEditorWrap" class="hidden"><label class="project-field-label" for="workbenchEditor">项目配置（保存后需重新检查并信任）</label><textarea id="workbenchEditor" class="modal-input" rows="10" spellcheck="false"></textarea><button id="workbenchSave" class="ghost-btn">保存配置</button></div>
+          <label class="project-readonly"><input id="workbenchReviewed" type="checkbox" />我已检查配置、任务命令及引用的环境文件</label>
+          <button id="workbenchTrust" class="ghost-btn">信任当前配置</button>
+          <p class="project-hint">信任仅保存在本机。配置或环境文件变化后失效，AI 无权自行授予信任。</p>
+          <h4 class="project-field-label">工具链锁定</h4><p id="workbenchLockStatus" class="project-hint"></p>
+          <label for="workbenchPlatforms" class="project-field-label">目标平台（可多选；不选使用当前平台）</label>
+          <select id="workbenchPlatforms" class="modal-input" multiple size="3"><option value="windows/amd64">Windows x64</option><option value="windows/arm64">Windows ARM64</option><option value="darwin/amd64">macOS Intel</option><option value="darwin/arm64">macOS Apple Silicon</option><option value="linux/amd64">Linux x64</option><option value="linux/arm64">Linux ARM64</option></select>
+          <div class="project-action-row"><button id="workbenchLock" class="primary-btn">生成 / 补全锁文件</button><button id="workbenchBump" class="ghost-btn">重新解析更新锁文件</button><button id="workbenchInstall" class="ghost-btn">按锁文件安装</button></div>
+          <pre id="workbenchLockSummary" class="project-commands"></pre>
+        </section>
+        <section id="workbench-tasks" class="workbench-pane hidden">
+          <p class="project-hint">执行 vsm.json 中的命名任务及依赖。可并行执行独立任务，超时会终止进程树；缓存只在输入和输出内容匹配时复用。</p>
+          <label class="project-field-label" for="workbenchTask">任务</label><select id="workbenchTask" class="modal-input"></select>
+          <pre id="workbenchTaskGraph" class="project-commands"></pre>
+          <div class="project-action-row"><label>并发 <input id="workbenchJobs" type="number" min="1" max="16" value="4" /></label><label><input id="workbenchLocked" type="checkbox" />使用锁定工具链</label><label><input id="workbenchNoCache" type="checkbox" />跳过缓存</label></div>
+        </section>
+        <section id="workbench-catalog" class="workbench-pane hidden">
+          <label class="project-field-label" for="workbenchSearch">搜索已登记工具</label><input id="workbenchSearch" class="modal-input" placeholder="名称或来源，例如 java、github" /><div id="workbenchCatalog" class="workbench-catalog"></div>
+          <h4 class="project-field-label">添加 GitHub 工具</h4><p class="project-hint">只读取发布资产并验证官方 SHA256，不执行安装脚本。多个包不能唯一匹配时会要求明确筛选。</p>
+          <div class="workbench-grid"><input id="workbenchToolName" class="modal-input" placeholder="管理名称，例如 ripgrep" aria-label="工具名称" /><input id="workbenchRepo" class="modal-input" placeholder="owner/repo" aria-label="GitHub 仓库" /><input id="workbenchCommand" class="modal-input" placeholder="主命令，例如 rg" aria-label="主命令" /><input id="workbenchMatch" class="modal-input" placeholder="可选：资产关键词，例如 msvc" aria-label="资产筛选关键词" /><input id="workbenchBin" class="modal-input" placeholder="可选：包内 bin 子目录" aria-label="命令子目录" /></div>
+          <div class="project-action-row"><button id="workbenchAdd" class="primary-btn">添加安装来源</button></div>
+        </section>
+      </div>
+      <div id="workbenchTaskActions" class="project-action-row hidden"><button id="workbenchRun" class="primary-btn">运行任务</button><button id="workbenchCancel" class="ghost-btn" disabled>停止任务</button></div>
+      <p id="workbenchError" class="project-error hidden" role="alert"></p>
+      <details id="workbenchOutputWrap"><summary>操作输出</summary><pre id="workbenchOutput" class="project-commands"></pre></details>
+      <div class="modal-actions"><span class="modal-spacer"></span><button id="workbenchClose" class="ghost-btn">关闭</button></div>
+    </div>
+  </div>
+  <script src="app.js"></script>
+  <div id="databaseModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="databaseTitle">
+    <div class="modal-card project-env-card">
+      <h3 id="databaseTitle" class="modal-title">数据库版本与实例</h3>
+      <p class="modal-sub">Docker 自动获取官方镜像；原生方式复用已纳管的数据库程序。按实例名管理，每个版本独立保存数据。</p>
+      <div class="project-env-body">
+        <label class="project-field-label" for="databaseInstance">选择实例</label>
+        <select id="databaseInstance" class="modal-input"><option value="">创建新实例</option></select>
+        <p id="databaseStatus" class="project-hint" role="status"></p>
+        <label class="project-field-label" for="databaseName">实例名称</label><input id="databaseName" class="modal-input" placeholder="例如 dev-postgres" />
+        <div class="project-dir-row">
+          <div class="project-dir"><label class="project-field-label" for="databaseEngine">数据库</label><select id="databaseEngine" class="modal-input"></select></div>
+          <div class="project-dir"><label class="project-field-label" for="databaseBackend">运行方式</label><select id="databaseBackend" class="modal-input"><option value="docker">Docker 官方镜像</option><option value="native">本机原生程序</option></select></div>
+        </div>
+        <div class="project-dir-row">
+          <div class="project-dir"><label class="project-field-label" for="databaseVersion">数据库版本</label><input id="databaseVersion" class="modal-input" list="databaseVersions" placeholder="例如 17、8.4、7.4-alpine" /><datalist id="databaseVersions"></datalist></div>
+          <div><label class="project-field-label" for="databasePort">本机端口（127.0.0.1）</label><input id="databasePort" class="modal-input" type="number" min="1" max="65535" /></div>
+        </div>
+        <p id="databaseNativeHint" class="project-hint hidden">原生方式需要完整服务端和客户端程序。纳管安装目录后选择版本；VSM 会独立创建实例和数据。</p>
+        <button id="databaseAdopt" class="ghost-btn hidden">选择目录并纳管原生版本</button>
+        <p id="databaseData" class="project-hint"></p>
+        <p class="project-hint">运行中切换会短暂重启服务。新版本使用独立数据，切回旧版本恢复它原来的数据；跨版本升级迁移需单独完成。</p>
+        <p id="databaseError" class="project-error hidden" role="alert"></p>
+        <pre id="databaseOutput" class="project-commands hidden"></pre>
+        <div id="databaseConnectionWrap" class="hidden"><p class="project-hint">连接信息包含密码，仅供本机开发使用。</p><textarea id="databaseConnection" class="modal-input" rows="3" readonly aria-label="数据库连接地址"></textarea><button id="databaseCopy" class="mini">复制连接地址</button></div>
+      </div>
+      <div class="project-action-row"><button id="databaseSave" class="primary-btn">保存 / 切换版本</button><button id="databaseStart" class="ghost-btn">启动</button><button id="databaseStop" class="ghost-btn">停止</button><button id="databaseLogs" class="ghost-btn">日志</button><button id="databaseConnect" class="ghost-btn">连接信息</button></div>
+      <div class="modal-actions"><button id="databaseRefresh" class="ghost-btn">刷新</button><button id="databaseCancel" class="ghost-btn" disabled>取消操作</button><span class="modal-spacer"></span><button id="databaseClose" class="ghost-btn">关闭</button></div>
+    </div>
+  </div>
+  <script src="workbench.js"></script>
+  <script src="database.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+[package]
+name = "vsm-database"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vsm-config = { path = "../vsm-config" }
+vsm-core = { path = "../vsm-core" }
+vsm-logging = { path = "../vsm-logging" }
+vsm-mcpserver = { path = "../vsm-mcpserver" }
+vsm-plugin = { path = "../vsm-plugin" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
