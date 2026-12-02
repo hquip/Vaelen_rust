@@ -26,7 +26,7 @@ if ($AssetsDir) {
   if ($vsmAssets[0].browser_download_url -ne $vsmBase + $vsmAsset) { throw 'Unexpected download source.' }
   $vsmReleaseVersion = $vsmRelease.tag_name
 }
-$vsmResolvedDir = [IO.Path]::GetFullPath($InstallDir)
+$vsmResolvedDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir)
 [IO.Directory]::CreateDirectory($vsmResolvedDir) | Out-Null
 $vsmStage = Join-Path $vsmResolvedDir ('.vsm-install-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($vsmStage) | Out-Null
