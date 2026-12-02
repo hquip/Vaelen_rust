@@ -68,10 +68,14 @@ impl App {
         }
         let install = install.to_string_lossy();
         let dirs = plugin.bin_paths(&install);
+        let vars = plugin.exec_env(&install);
+        if vars.contains_key("GOROOT") {
+            command.env("GOTOOLCHAIN", "local");
+        }
         command
             .env(format!("VSM_{}_VERSION", tool.to_uppercase()), resolved)
             .env("PATH", env::join_paths(dirs.iter().chain(&path))?)
-            .envs(plugin.exec_env(&install));
+            .envs(vars);
         let result = command.status()?;
         if !result.success() {
             return Err(ExitCodeError {

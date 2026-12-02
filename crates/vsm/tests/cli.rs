@@ -474,6 +474,151 @@ fn cli_rejects_nested_install_base_before_remote_resolution() {
 }
 
 #[test]
+fn clean_preserves_existing_install_trees_under_downloads() {
+    let home = tempdir().unwrap();
+    let cwd = tempdir().unwrap();
+    let downloads = home.path().join("downloads");
+    let binary = executable(&downloads.join("go/1.24.0/bin"), "go");
+    write_executable(&binary, b"installed");
+    fs::write(downloads.join("archive.zip"), b"archive").unwrap();
+    assert_eq!(
+        json(invoke(home.path(), cwd.path(), &["clean", "--json"])),
+        serde_json::json!({"removed": 1, "freedBytes": 7})
+    );
+    assert_eq!(fs::read(binary).unwrap(), b"installed");
+    assert!(!downloads.join("archive.zip").exists());
+    let output = invoke(
+        home.path(),
+        cwd.path(),
+        &[
+            "install",
+            "go",
+            "latest",
+            "--path",
+            downloads.to_str().unwrap(),
+        ],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("安装位置不能位于下载缓存中"));
+}
+
+#[test]
+fn exec_preserves_nonleading_separators() {
+    let home = tempdir().unwrap();
+    let cwd = tempdir().unwrap();
+    let node = node_executable(&home.path().join("installs/node/1.0.0"));
+    rust_fixture(
+        &node,
+        r#"fn main() {
+        for arg in std::env::args().skip(1) { println!("{arg}"); }
+    }"#,
+    );
+    fs::write(home.path().join(".tool-versions"), "node 1.0.0\n").unwrap();
+    assert_eq!(
+        stdout(invoke(
+            home.path(),
+            cwd.path(),
+            &["exec", "node", "first", "--", "last"]
+        )),
+        "first\n--\nlast\n"
+    );
+    assert_eq!(
+        stdout(invoke(
+            home.path(),
+            cwd.path(),
+            &["exec", "node", "--", "node", "--", "last"]
+        )),
+        "--\nlast\n"
+    );
+    stdout(invoke(home.path(), cwd.path(), &["reshim"]));
+    #[cfg(unix)]
+    assert_eq!(
+        stdout(
+            Command::new(home.path().join("shims/node"))
+                .current_dir(cwd.path())
+                .args(["--", "last"])
+                .output()
+                .unwrap()
+        ),
+        "--\nlast\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn proxy_saves_credentials_with_private_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempdir().unwrap();
+    let cwd = tempdir().unwrap();
+    let path = home.path().join("proxy");
+    let value = "http://example:fixture@127.0.0.1:8080";
+    for existing in [false, true] {
+        if existing {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        stdout(invoke(home.path(), cwd.path(), &["proxy", value]));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{value}\n"));
+    }
+}
+
+#[test]
+fn install_missing_preserves_a_valid_external_python_environment() {
+    let home = tempdir().unwrap();
+    let cwd = tempdir().unwrap();
+    let venv = cwd.path().join("venv");
+    let bin = venv.join(if cfg!(windows) { "Scripts" } else { "bin" });
+    let python = executable(&bin, "python");
+    rust_fixture(&python, r#"fn main() { println!("external Python"); }"#);
+    fs::write(venv.join("pyvenv.cfg"), "home = fixture\n").unwrap();
+    fs::write(home.path().join(".tool-versions"), "python 99.0.0\n").unwrap();
+    let run = || {
+        command(home.path(), cwd.path())
+            .env("VIRTUAL_ENV", &venv)
+            .env_remove("_VSM_MANAGED_VIRTUAL_ENV")
+            .args(["run", "--install-missing", "--", "python"])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(stdout(run()).trim(), "external Python");
+    fs::remove_file(venv.join("pyvenv.cfg")).unwrap();
+    let invalid = run();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("Python venv 不完整"));
+}
+
+#[test]
+fn temporary_go_shell_disables_automatic_toolchain_switches() {
+    let home = tempdir().unwrap();
+    let cwd = tempdir().unwrap();
+    let install = home.path().join("installs/go/1.25.0");
+    write_executable(&executable(&install.join("bin"), "go"), b"fixture");
+    let shell = executable(cwd.path(), "bash");
+    rust_fixture(
+        &shell,
+        r#"fn main() {
+        println!("{}", std::env::var("GOTOOLCHAIN").unwrap());
+        println!("{}", std::env::var("GOROOT").unwrap());
+    }"#,
+    );
+    let output = stdout(
+        command(home.path(), cwd.path())
+            .env("PATH", cwd.path())
+            .env("GOTOOLCHAIN", "auto")
+            .args(["shell", "go", "1.25.0", "bash"])
+            .output()
+            .unwrap(),
+    );
+    let mut lines = output.lines();
+    assert_eq!(lines.next(), Some("local"));
+    assert_same_path(lines.next().unwrap(), &install);
+}
+
+#[test]
 fn install_root_cli_protects_selections_and_reports_restored_default() {
     let home = tempdir().unwrap();
     let cwd = tempdir().unwrap();
@@ -835,7 +980,10 @@ struct Mcp {
 
 impl Mcp {
     fn start(home: &Path, cwd: &Path, root: &Path, read_only: bool) -> Self {
-        let mut cmd = command(home, cwd);
+        Self::start_with(command(home, cwd), root, read_only)
+    }
+
+    fn start_with(mut cmd: Command, root: &Path, read_only: bool) -> Self {
         cmd.args(["mcp", "serve", "--project"]).arg(root);
         if read_only {
             cmd.arg("--read-only");
@@ -1012,6 +1160,129 @@ fn mcp_workspace_tools_respect_trust_and_project_boundary() {
 }
 
 #[test]
+fn mcp_cleans_up_docker_after_a_task_deadline() {
+    use serde_json::json;
+    let home = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let bin = tempdir().unwrap();
+    rust_fixture(
+        &executable(bin.path(), "docker"),
+        r#"fn main() {
+        let args: Vec<_> = std::env::args().skip(1).collect();
+        match args[0].as_str() {
+            "image" => println!("sha256:{}", "a".repeat(64)),
+            "run" => {
+                let label = args.windows(2).find(|p| p[0] == "--label").unwrap();
+                std::fs::write("container-label", &label[1]).unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
+            "ps" => {
+                let root = std::path::PathBuf::from(std::env::var_os("DOCKER_FIXTURE_ROOT").unwrap());
+                if let Ok(label) = std::fs::read_to_string(root.join("container-label")) {
+                    assert_eq!(args[3], format!("label={label}"));
+                    println!("abcdef012345");
+                }
+            }
+            "rm" => {
+                assert_eq!(args[1..], ["-f", "abcdef012345"]);
+                let root = std::path::PathBuf::from(std::env::var_os("DOCKER_FIXTURE_ROOT").unwrap());
+                std::fs::remove_file(root.join("container-label")).unwrap();
+                std::fs::write(root.join("container-removed"), "").unwrap();
+            }
+            _ => panic!("{args:?}"),
+        }
+    }"#,
+    );
+    stdout(invoke(
+        home.path(),
+        root.path(),
+        &["project", "init", "--mode", "docker", "--image", "alpine:3"],
+    ));
+    fs::write(
+        root.path().join("vsm.json"),
+        json!({"schema_version":1,"tasks":{
+            "slow":{"command":["sleep","30"],"timeout_seconds":2}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    stdout(invoke(home.path(), root.path(), &["project", "trust"]));
+    let mut cmd = command(home.path(), root.path());
+    cmd.env("DOCKER_FIXTURE_ROOT", root.path()).env(
+        "PATH",
+        std::env::join_paths(
+            std::iter::once(bin.path().to_owned()).chain(std::env::split_paths(
+                &std::env::var_os("PATH").unwrap_or_default(),
+            )),
+        )
+        .unwrap(),
+    );
+    let mut server = Mcp::start_with(cmd, root.path(), false);
+    let result = server.call("vsm_task_run", json!({"task":"slow","timeout_seconds":30}));
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(result.to_string().contains("deadline exceeded"), "{result}");
+    assert!(root.path().join("container-removed").is_file(), "{result}");
+    assert!(!root.path().join("container-label").exists());
+}
+
+#[test]
+fn mcp_closes_output_pipes_held_by_background_processes() {
+    use serde_json::json;
+    let home = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let node = node_executable(&home.path().join("installs/node/1.0.0"));
+    rust_fixture(
+        &node,
+        r#"fn main() {
+        use std::{fs, io::{self, Write}, process::Command, thread, time::Duration};
+        if std::env::args().nth(1).as_deref() == Some("background") {
+            for _ in 0..500 {
+                if std::path::Path::new("probe-pipes").exists() {
+                    let stdout_closed = writeln!(io::stdout(), "late output").is_err();
+                    let stderr_closed = writeln!(io::stderr(), "late error").is_err();
+                    fs::write("pipe-status", format!("{stdout_closed} {stderr_closed}")).unwrap();
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        } else {
+            let _background = Command::new(std::env::current_exe().unwrap())
+                .arg("background").spawn().unwrap();
+            println!("foreground output");
+            eprintln!("foreground error");
+        }
+    }"#,
+    );
+    fs::write(root.path().join(".tool-versions"), "node 1.0.0\n").unwrap();
+    stdout(invoke(
+        home.path(),
+        root.path(),
+        &["project", "init", "--mode", "versions"],
+    ));
+    let mut server = Mcp::start(home.path(), root.path(), root.path(), false);
+    let result = server.call("vsm_run", json!({"command":"node","timeout_seconds":8}));
+    assert_ne!(result["isError"], true, "{result}");
+    assert_eq!(result["structuredContent"]["truncated"], true, "{result}");
+    assert_eq!(result["structuredContent"]["stdout"], "foreground output\n");
+    assert_eq!(result["structuredContent"]["stderr"], "foreground error\n");
+    fs::write(root.path().join("probe-pipes"), "").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    loop {
+        if let Ok(status) = fs::read_to_string(root.path().join("pipe-status")) {
+            if !status.is_empty() {
+                assert_eq!(status, "true true");
+                break;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "background process did not report"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn workspace_task_cache_uses_execution_boundary() {
     use serde_json::json;
     let home = tempdir().unwrap();
@@ -1184,6 +1455,99 @@ fn lock_install_and_run_use_the_same_artifact_without_metadata() {
         fs::write(file, manifest.to_string()).unwrap();
         assert!(!run(&["run", "--locked", "--", "fixture"]).status.success());
     });
+}
+
+fn locked_task_fixture(home: &Path, root: &Path, requested: &str) -> impl Fn(&Path, &str) {
+    use serde_json::json;
+    use vsm_plugin::{github_backend::definition_id, registry::get, Target};
+
+    let binary = |version: &str| executable(&home.join(format!("installs/go/{version}/bin")), "go");
+    rust_fixture(
+        &binary("1.25.0"),
+        r#"fn main() {
+        let exe = std::env::current_exe().unwrap();
+        let version = exe.ancestors().nth(2).unwrap().file_name().unwrap().to_str().unwrap();
+        std::fs::write("output.txt", version).unwrap();
+    }"#,
+    );
+    write_executable(&binary("1.25.1"), fs::read(binary("1.25.0")).unwrap());
+    let artifact = json!({"url":"https://example.com/archive.zip","sha256":"aa".repeat(32)});
+    for version in ["1.25.0", "1.25.1"] {
+        fs::write(
+            home.join(format!("installs/go/{version}/.vsm-artifact.json")),
+            artifact.to_string(),
+        )
+        .unwrap();
+    }
+    let target = Target::current();
+    let platform = format!("{}/{}", target.os, target.arch);
+    let definition = definition_id(get("go").unwrap().as_ref());
+    let requested = requested.to_owned();
+    fs::create_dir(root.join("backend")).unwrap();
+    fs::write(root.join("input.txt"), "input").unwrap();
+    move |at, version| {
+        fs::write(at.join("vsm.lock"), json!({"schema_version":1,"tools":{"go":{
+            "requested":requested,"definition":definition,"version":version,"platforms":{(platform.as_str()):artifact}
+        }}}).to_string()).unwrap();
+    }
+}
+
+#[test]
+fn locked_tasks_validate_requirements_from_the_task_directory() {
+    use serde_json::json;
+    let home = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let backend = root.path().join("backend");
+    let lock = locked_task_fixture(home.path(), root.path(), "1.25");
+    fs::write(root.path().join("vsm.json"), json!({"schema_version":1,"tools":{"go":"1.24"},"tasks":{"build":{"command":["go"],"dir":"backend"}}}).to_string()).unwrap();
+    fs::write(backend.join(".tool-versions"), "go 1.25\n").unwrap();
+    lock(root.path(), "1.25.0");
+    stdout(invoke(home.path(), root.path(), &["project", "trust"]));
+    let report = json(invoke(
+        home.path(),
+        &backend,
+        &["tasks", "run", "build", "--locked", "--json"],
+    ));
+    assert_eq!(report["tasks"][0]["state"], "success");
+    assert_eq!(
+        fs::read_to_string(backend.join("output.txt")).unwrap(),
+        "1.25.0"
+    );
+}
+
+#[test]
+fn nested_task_lock_changes_invalidate_cached_outputs() {
+    use serde_json::json;
+    let home = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let backend = root.path().join("backend");
+    let lock = locked_task_fixture(home.path(), root.path(), "1.25");
+    fs::write(root.path().join("vsm.json"), json!({
+        "schema_version":1,"tools":{"go":"1.25"},"tasks":{"build":{
+            "command":["go"],"dir":"backend","inputs":["input.txt"],"outputs":["backend/output.txt"]
+        }}
+    }).to_string()).unwrap();
+    fs::write(
+        backend.join("vsm.json"),
+        json!({"schema_version":1,"tools":{"go":"1.25"}}).to_string(),
+    )
+    .unwrap();
+    lock(root.path(), "1.25.0");
+    stdout(invoke(home.path(), root.path(), &["project", "trust"]));
+    for (pin, state) in [
+        ("1.25.0", "success"),
+        ("1.25.0", "cached"),
+        ("1.25.1", "success"),
+    ] {
+        lock(&backend, pin);
+        let report = json(invoke(
+            home.path(),
+            root.path(),
+            &["tasks", "run", "build", "--locked", "--json"],
+        ));
+        assert_eq!(report["tasks"][0]["state"], state);
+        assert_eq!(fs::read_to_string(backend.join("output.txt")).unwrap(), pin);
+    }
 }
 
 #[cfg(unix)]

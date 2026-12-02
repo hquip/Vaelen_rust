@@ -24,7 +24,7 @@ use crate::{
     install_root::find_executable,
     resolver::{find_tool_version_checked, Resolution},
     safety::{canonical_path, clean_path, open_root, path_within, same_dir, validate_install},
-    Activator, Paths, Project,
+    Activator, Paths, Project, Resolver,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -55,6 +55,17 @@ impl Activator {
         self.plan(start.as_ref(), true)
     }
 
+    pub fn project_python_venv(&self, start: impl AsRef<Path>) -> Result<Option<String>> {
+        let start = start.as_ref();
+        let resolver = self.resolver.snapshot(start);
+        let project = resolver
+            .scan
+            .as_ref()
+            .expect("snapshot includes a scan")
+            .project()?;
+        selected_python_venv(&resolver, start, project.as_ref(), true)
+    }
+
     fn plan(&self, start: &Path, prefer_project: bool) -> Result<EnvironmentPlan> {
         let resolver = self.resolver.snapshot(start);
         let scan = resolver.scan.as_ref().expect("snapshot includes a scan");
@@ -67,21 +78,16 @@ impl Activator {
             plan.variables = project.variables();
         }
         let pinned = |tool: &str| resolver.pinned.get(tool).is_some_and(|pin| !pin.is_empty());
-        let mut respect_venv = project.as_ref().is_none_or(|p| p.mode == "versions");
-        if prefer_project || pinned("python") {
-            let requirement = resolver.project_requirement("python", start)?;
-            respect_venv &= requirement.is_none() && !pinned("python");
-        }
-        if respect_venv {
-            if let Some(venv) = external_python_venv()? {
-                plan.python_venv = venv;
-                if let Some(python) = get("python") {
-                    plan.paths.extend(python.bin_paths(&plan.python_venv));
-                }
-                plan.paths
-                    .push(self.paths.shims().to_string_lossy().into_owned());
-                plan.variables.insert("PYTHONHOME".into(), String::new());
+        if let Some(venv) =
+            selected_python_venv(&resolver, start, project.as_ref(), prefer_project)?
+        {
+            plan.python_venv = venv;
+            if let Some(python) = get("python") {
+                plan.paths.extend(python.bin_paths(&plan.python_venv));
             }
+            plan.paths
+                .push(self.paths.shims().to_string_lossy().into_owned());
+            plan.variables.insert("PYTHONHOME".into(), String::new());
         }
         let registry = npm_registry();
         if !registry.is_empty() {
@@ -217,6 +223,24 @@ pub fn project_requirement(
     start: impl AsRef<Path>,
 ) -> Result<Option<(String, PathBuf)>> {
     find_tool_version_checked(tool, start)
+}
+
+fn selected_python_venv(
+    resolver: &Resolver,
+    start: &Path,
+    project: Option<&Project>,
+    prefer_project: bool,
+) -> Result<Option<String>> {
+    if project.is_some_and(|p| p.mode != "versions")
+        || resolver
+            .pinned
+            .get("python")
+            .is_some_and(|pin| !pin.is_empty())
+        || (prefer_project && resolver.project_requirement("python", start)?.is_some())
+    {
+        return Ok(None);
+    }
+    external_python_venv()
 }
 
 pub fn external_python_venv() -> Result<Option<String>> {

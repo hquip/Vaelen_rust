@@ -6,7 +6,7 @@ use std::{
     io::{self, Read},
     path::Path,
     process::{Command, Stdio},
-    sync::{Arc, LazyLock, Mutex},
+    sync::LazyLock,
     thread,
     time::{Duration, Instant},
 };
@@ -339,7 +339,7 @@ fn mcp_call(
             done.cancel();
             result
         });
-        if local_token.is_cancelled() && mode == Some("docker") {
+        if outcome.is_err() {
             cleanup_containers(&request_id);
         }
         cap_mcp_task_output(&mut report, 1 << 20);
@@ -555,31 +555,42 @@ struct CappedOutput {
 }
 
 struct Collector {
-    worker: thread::JoinHandle<()>,
-    output: Arc<Mutex<CappedOutput>>,
+    worker: thread::JoinHandle<CappedOutput>,
+    stop: CancellationToken,
 }
 
 impl Collector {
-    fn new(mut input: impl Read + Send + 'static, limit: usize) -> Self {
-        let output = Arc::new(Mutex::new(CappedOutput::default()));
-        let buffer = Arc::clone(&output);
+    fn new(mut input: impl ChildPipe + Send + 'static, limit: usize) -> Self {
+        let stop = CancellationToken::new();
+        let cancelled = stop.clone();
         let worker = thread::spawn(move || {
+            let mut result = CappedOutput::default();
+            if input.prepare().is_err() {
+                result.truncated = true;
+                return result;
+            }
             let mut chunk = [0; 8192];
-            loop {
-                match input.read(&mut chunk) {
+            while !cancelled.is_cancelled() {
+                match input.read_available(&mut chunk) {
                     Ok(0) => break,
                     Ok(read) => {
-                        let mut result = buffer.lock().unwrap();
                         let keep = read.min(limit - result.bytes.len());
                         result.bytes.extend_from_slice(&chunk[..keep]);
                         result.truncated |= keep < read;
                     }
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                        cancelled.wait_timeout(Duration::from_millis(10));
+                    }
+                    Err(_) => {
+                        result.truncated = true;
+                        break;
+                    }
                 }
             }
+            result
         });
-        Self { worker, output }
+        Self { worker, stop }
     }
 
     fn finish(self, deadline: Instant) -> CappedOutput {
@@ -587,12 +598,72 @@ impl Collector {
             thread::sleep(Duration::from_millis(10));
         }
         let complete = self.worker.is_finished();
-        if complete {
-            let _ = self.worker.join();
-        }
-        let mut result = std::mem::take(&mut *self.output.lock().unwrap());
+        self.stop.cancel();
+        let mut result = self.worker.join().unwrap_or_else(|_| CappedOutput {
+            truncated: true,
+            ..CappedOutput::default()
+        });
         result.truncated |= !complete;
         result
+    }
+}
+
+trait ChildPipe {
+    fn prepare(&self) -> io::Result<()>;
+    fn read_available(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+}
+
+#[cfg(unix)]
+impl<T: Read + std::os::fd::AsFd> ChildPipe for T {
+    fn prepare(&self) -> io::Result<()> {
+        use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
+
+        fcntl_setfl(self, fcntl_getfl(self)? | OFlags::NONBLOCK)?;
+        Ok(())
+    }
+
+    fn read_available(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.read(buf)
+    }
+}
+
+#[cfg(windows)]
+impl<T: Read + std::os::windows::io::AsRawHandle> ChildPipe for T {
+    fn prepare(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn read_available(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        use std::ptr::null_mut;
+        use windows_sys::Win32::{
+            Foundation::{ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED},
+            System::Pipes::PeekNamedPipe,
+        };
+
+        let mut available = 0;
+        // This worker exclusively owns the read end; no other reader can consume peeked bytes.
+        let ok = unsafe {
+            PeekNamedPipe(
+                self.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut available,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            let err = io::Error::last_os_error();
+            return match err.raw_os_error().map(|code| code as u32) {
+                Some(ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED) => Ok(0),
+                _ => Err(err),
+            };
+        }
+        if available == 0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let length = buf.len().min(available as usize);
+        self.read(&mut buf[..length])
     }
 }
 

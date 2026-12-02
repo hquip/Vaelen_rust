@@ -47,13 +47,17 @@ pub fn workspace_root(dir: impl AsRef<Path>) -> Result<PathBuf> {
         .ok()
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
-    let scan = ResolutionScan::new(dir, boundary.clone());
+    workspace_root_bounded(dir, boundary.as_deref())
+}
+
+pub(crate) fn workspace_root_bounded(dir: &Path, boundary: Option<&Path>) -> Result<PathBuf> {
+    let scan = ResolutionScan::new(dir, boundary.map(Path::to_path_buf));
     if let Some((ws_file, _)) = scan.find_workspace()? {
         if let Some(parent) = ws_file.parent() {
             return Ok(parent.to_path_buf());
         }
     }
-    if let Some(project) = find_project_bounded(dir, boundary.as_deref())? {
+    if let Some(project) = find_project_bounded(dir, boundary)? {
         return Ok(PathBuf::from(project.root));
     }
     Ok(absolute_path(dir)?)

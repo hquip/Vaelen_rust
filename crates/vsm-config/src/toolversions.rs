@@ -200,6 +200,13 @@ pub fn set_in(path: impl AsRef<Path>, tool: &str, version: &str) -> Result<()> {
     tv.save(path)
 }
 
+pub fn write_private_file_atomic(path: impl AsRef<Path>, data: &[u8]) -> Result<()> {
+    let path = path.as_ref();
+    let dir = Dir::open_ambient_dir(parent(path), ambient_authority())?;
+    replace(&dir, file_name(path)?, data, None, 0o600)
+        .with_context(|| format!("写入 {} 失败", path.display()))
+}
+
 pub fn unset_in(path: impl AsRef<Path>, tool: &str) -> Result<()> {
     let path = path.as_ref();
     let mut tv = match ToolVersions::load(path) {
