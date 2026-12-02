@@ -248,6 +248,19 @@ mod tests {
 
     fn run_shell(shell: &str, script: &str) -> io::Result<Output> {
         match shell {
+            "bash" if cfg!(windows) => {
+                let bash = std::env::var_os("PATH")
+                    .iter()
+                    .flat_map(std::env::split_paths)
+                    .filter(|dir| dir.join("git.exe").is_file())
+                    .flat_map(|dir| {
+                        ["bash.exe", "../bin/bash.exe", "../usr/bin/bash.exe"]
+                            .map(|path| dir.join(path))
+                    })
+                    .find(|path| path.is_file())
+                    .ok_or(io::ErrorKind::NotFound)?;
+                Command::new(bash).args(["-c", script]).output()
+            }
             "cmd" if !cfg!(windows) => Err(io::ErrorKind::NotFound.into()),
             "cmd" => {
                 let dir = tempfile::tempdir()?;
