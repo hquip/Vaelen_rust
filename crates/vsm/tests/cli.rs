@@ -1169,15 +1169,16 @@ fn mcp_cleans_up_docker_after_a_task_deadline() {
         &executable(bin.path(), "docker"),
         r#"fn main() {
         let args: Vec<_> = std::env::args().skip(1).collect();
+        let root = std::path::PathBuf::from(std::env::var_os("DOCKER_FIXTURE_ROOT").unwrap());
+        std::fs::write(root.join(format!("docker-{}", args[0])), args.join(" ")).unwrap();
         match args[0].as_str() {
             "image" => println!("sha256:{}", "a".repeat(64)),
             "run" => {
                 let label = args.windows(2).find(|p| p[0] == "--label").unwrap();
-                std::fs::write("container-label", &label[1]).unwrap();
+                std::fs::write(root.join("container-label"), &label[1]).unwrap();
                 std::thread::sleep(std::time::Duration::from_secs(30));
             }
             "ps" => {
-                let root = std::path::PathBuf::from(std::env::var_os("DOCKER_FIXTURE_ROOT").unwrap());
                 if let Ok(label) = std::fs::read_to_string(root.join("container-label")) {
                     assert_eq!(args[3], format!("label={label}"));
                     println!("abcdef012345");
@@ -1185,7 +1186,6 @@ fn mcp_cleans_up_docker_after_a_task_deadline() {
             }
             "rm" => {
                 assert_eq!(args[1..], ["-f", "abcdef012345"]);
-                let root = std::path::PathBuf::from(std::env::var_os("DOCKER_FIXTURE_ROOT").unwrap());
                 std::fs::remove_file(root.join("container-label")).unwrap();
                 std::fs::write(root.join("container-removed"), "").unwrap();
             }
@@ -1221,7 +1221,12 @@ fn mcp_cleans_up_docker_after_a_task_deadline() {
     let result = server.call("vsm_task_run", json!({"task":"slow","timeout_seconds":30}));
     assert_eq!(result["isError"], true, "{result}");
     assert!(result.to_string().contains("deadline exceeded"), "{result}");
-    assert!(root.path().join("container-removed").is_file(), "{result}");
+    assert!(
+        root.path().join("container-removed").is_file(),
+        "{result}; Docker calls: {:?}",
+        ["image", "run", "ps", "rm"]
+            .map(|call| { fs::read_to_string(root.path().join(format!("docker-{call}"))).ok() })
+    );
     assert!(!root.path().join("container-label").exists());
 }
 

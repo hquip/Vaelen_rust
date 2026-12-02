@@ -194,7 +194,7 @@ pub(crate) fn append_bounded(buffer: &mut Vec<u8>, chunk: &[u8], limit: usize) -
     take < chunk.len()
 }
 
-pub(crate) fn look_path(name: &str) -> Result<std::path::PathBuf> {
+pub fn look_path(name: &str) -> Result<std::path::PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let directories = std::env::split_paths(&path)
         .filter(|path| path.is_absolute())

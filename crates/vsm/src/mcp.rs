@@ -18,6 +18,7 @@ use serde_json::{json, value::RawValue, Value};
 use vsm_core::{
     lockfile::parse_target,
     project::{find_project_bounded, project_directory},
+    project_command::look_path,
     safety::same_dir,
     tasks::{run_tasks_in_project, TaskOptions, TaskReport},
 };
@@ -746,7 +747,10 @@ fn run_capped(
 }
 
 fn cleanup_containers(request_id: &str) {
-    let mut list = Command::new("docker");
+    let Ok(docker) = look_path("docker") else {
+        return;
+    };
+    let mut list = Command::new(&docker);
     list.args([
         "ps",
         "-aq",
@@ -775,7 +779,7 @@ fn cleanup_containers(request_id: &str) {
         })
         .collect();
     if !ids.is_empty() {
-        let mut remove = Command::new("docker");
+        let mut remove = Command::new(docker);
         remove.args(["rm", "-f"]).args(ids);
         let _ = run_capped(
             remove,
