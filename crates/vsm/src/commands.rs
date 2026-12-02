@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fmt::Write, fs, path::Path};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::json;
-use vsm_config::toolversions::{write_file_atomic, ToolVersions};
+use vsm_config::toolversions::{write_file_atomic, write_private_file_atomic, ToolVersions};
 use vsm_core::{
     detect::{detect_env_vars, detect_system},
     env_state::switch_notice_script,
@@ -310,8 +310,8 @@ impl App {
         let (tool, args) = args
             .split_first()
             .context("用法: vsm exec <tool> [args...]  或  vsm exec <tool> -- <cmd> [args...]")?;
-        let (command, args) = if let Some(sep) = args.iter().position(|arg| arg == "--") {
-            args[sep + 1..]
+        let (command, args) = if args.first().is_some_and(|arg| arg == "--") {
+            args[1..]
                 .split_first()
                 .context("-- 之后需要指定要执行的命令")?
         } else {
@@ -646,7 +646,7 @@ pub(crate) fn proxy(args: &[String]) -> Result<()> {
         }
         println!("已恢复代理自动检测（环境变量、系统本机代理与常见端口）");
     } else {
-        write_file_atomic(path, format!("{stored}\n").as_bytes(), 0o644)?;
+        write_private_file_atomic(path, format!("{stored}\n").as_bytes())?;
         if stored == "off" {
             println!("已禁用代理（强制直连）");
         } else {

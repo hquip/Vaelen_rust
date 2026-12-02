@@ -312,22 +312,17 @@ impl Activator {
             &self.vsm_exe
         };
         let preamble = self.shim_preamble();
+        let command = if alias.is_empty() { tool } else { alias };
         let script = if cfg!(windows) {
-            let alias = if alias.is_empty() {
-                String::new()
-            } else {
-                format!(" -- {alias}")
-            };
-            format!("{preamble}\"{}\" exec {tool}{alias} %*\r\n", quote_cmd(vsm))
-        } else {
-            let alias = if alias.is_empty() {
-                String::new()
-            } else {
-                format!(" -- {}", quote_posix(alias))
-            };
             format!(
-                "{preamble}exec {} exec {tool}{alias} \"$@\"\n",
-                quote_posix(vsm)
+                "{preamble}\"{}\" exec {tool} -- {command} %*\r\n",
+                quote_cmd(vsm)
+            )
+        } else {
+            format!(
+                "{preamble}exec {} exec {tool} -- {} \"$@\"\n",
+                quote_posix(vsm),
+                quote_posix(command)
             )
         };
         (name, script)
@@ -545,9 +540,9 @@ pub(crate) mod tests {
             home.path().join("download 'xyz'/cli")
         };
         let body = if cfg!(windows) {
-            "@echo off\r\nif \"%3\"==\"exit42\" exit /b 42\r\nset VSM_HOME\r\necho ARGS=%*\r\n"
+            "@echo off\r\nif \"%5\"==\"exit42\" exit /b 42\r\nset VSM_HOME\r\necho ARGS=%*\r\n"
         } else {
-            "#!/bin/sh\nif [ \"$3\" = exit42 ]; then exit 42; fi\nprintf 'VSM_HOME=%s\\nARGS=%s\\n' \"$VSM_HOME\" \"$*\"\n"
+            "#!/bin/sh\nif [ \"$5\" = exit42 ]; then exit 42; fi\nprintf 'VSM_HOME=%s\\nARGS=%s\\n' \"$VSM_HOME\" \"$*\"\n"
         };
         write_executable(&cli, body);
         a.vsm_exe = cli.to_string_lossy().into_owned();
@@ -583,7 +578,7 @@ pub(crate) mod tests {
             assert!(got.status.success(), "{mode}: {got:?}");
             for expected in [
                 format!("VSM_HOME={}", root.display()),
-                "ARGS=exec java -version".into(),
+                "ARGS=exec java -- java -version".into(),
                 "ARGS=which java".into(),
                 "FAILURE_CODE=42".into(),
                 format!("ORIGINAL_HOME={}", other.display()),

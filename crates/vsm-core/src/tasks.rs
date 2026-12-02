@@ -26,7 +26,10 @@ use vsm_mcpserver::server::CancellationToken;
 use vsm_plugin::{github_backend::definition_id, registry::get, Target};
 
 use crate::{
-    lockfile::{check_installed_artifact, load_lock_from_root, ARTIFACT_RECEIPT_NAME, LOCK_NAME},
+    lockfile::{
+        check_installed_artifact, load_lock_from_root, workspace_root_bounded,
+        ARTIFACT_RECEIPT_NAME, LOCK_NAME,
+    },
     project::{find_project_bounded, paths_for_directory_bounded},
     project_command::{append_bounded, capture, success, ExitCodeError},
     safety::{canonical_path, not_found, open_root, relative_within},
@@ -228,25 +231,6 @@ fn run_tasks_inner(
     if !plan.trusted {
         bail!("任务配置尚未信任或已变更；检查 vsm.json 后运行 vsm project trust");
     }
-    if options.locked {
-        let lock = load_lock_from_root(&workspace.root)?;
-        lock.validate_requirements_bounded(&workspace.root, Some(&workspace.root))?;
-        let paths = paths_for_directory_bounded(
-            Paths::default_paths()?,
-            &workspace.root,
-            Some(&workspace.root),
-        )?;
-        let target = Target::current();
-        let target = format!("{}/{}", target.os, target.arch);
-        for (tool, entry) in lock.tools {
-            let artifact = entry
-                .platforms
-                .get(&target)
-                .with_context(|| format!("lock is missing platform {target}"))?;
-            check_installed_artifact(paths.install_dir(&tool, &entry.version), artifact)
-                .with_context(|| tool.clone())?;
-        }
-    }
     workspace.environment()?;
     let jobs = if options.jobs == 0 { 4 } else { options.jobs };
     if jobs > 16 {
@@ -407,6 +391,10 @@ fn run_workspace_task(
             dir = workspace.root.join(relative);
         }
         let project = find_project_bounded(&dir, Some(&workspace.root))?;
+        let lock = options
+            .locked
+            .then(|| task_lock(&dir, &workspace.root))
+            .transpose()?;
         let cacheable = project.is_none_or(|p| p.mode != "docker");
         let key = if cacheable
             && !options.no_cache
@@ -414,7 +402,7 @@ fn run_workspace_task(
             && !definition.inputs.is_empty()
             && !definition.outputs.is_empty()
         {
-            let key = task_fingerprint(workspace, task, options.locked, &dir)?;
+            let key = task_fingerprint(workspace, task, lock.as_ref(), &dir)?;
             if task_cache_hit(workspace, task, &key) {
                 result.state = "cached".into();
                 return Ok(());
@@ -645,7 +633,7 @@ fn workspace_glob(root: &Dir, pattern: &str) -> Result<Vec<String>> {
 fn task_fingerprint(
     workspace: &Workspace,
     task: &PlannedTask,
-    locked: bool,
+    lock: Option<&ToolchainLock>,
     dir: &Path,
 ) -> Result<String> {
     let inputs = hash_workspace_files(&workspace.root, &task.definition.inputs)?;
@@ -654,7 +642,7 @@ fn task_fingerprint(
         .map(|(key, value)| format!("{}={}", key.to_string_lossy(), value.to_string_lossy()))
         .collect();
     base.sort();
-    let toolchain = task_toolchain(dir, &workspace.root, locked)?;
+    let toolchain = task_toolchain(dir, &workspace.root, lock)?;
     let target = Target::current();
     let data = serde_json::to_vec(&(
         task,
@@ -662,13 +650,16 @@ fn task_fingerprint(
         vars,
         base,
         toolchain,
-        locked,
+        lock,
         target.os,
         target.arch,
         vsm_buildinfo::VERSION,
     ))?;
     let mut hash = Sha256::new_with_prefix(data);
     for name in [WORKSPACE_NAME, LOCK_NAME, ".tool-versions"] {
+        if name == LOCK_NAME && lock.is_some() {
+            continue;
+        }
         match read_bounded(workspace.root.join(name), 4 << 20) {
             Ok(data) => hash.update(data),
             Err(err) if not_found(&err) => {}
@@ -697,10 +688,28 @@ struct ToolchainPlan {
     python_venv: String,
 }
 
+fn task_lock(dir: &Path, boundary: &Path) -> Result<ToolchainLock> {
+    let root = workspace_root_bounded(dir, Some(boundary))?;
+    let lock = load_lock_from_root(&root)?;
+    lock.validate_requirements_bounded(dir, Some(boundary))?;
+    let paths = paths_for_directory_bounded(Paths::default_paths()?, dir, Some(boundary))?;
+    let target = Target::current();
+    let target = format!("{}/{}", target.os, target.arch);
+    for (tool, entry) in &lock.tools {
+        let artifact = entry
+            .platforms
+            .get(&target)
+            .with_context(|| format!("lock is missing platform {target}"))?;
+        check_installed_artifact(paths.install_dir(tool, &entry.version), artifact)
+            .with_context(|| tool.clone())?;
+    }
+    Ok(lock)
+}
+
 fn task_toolchain(
     dir: &Path,
     boundary: &Path,
-    locked: bool,
+    lock: Option<&ToolchainLock>,
 ) -> Result<(ToolchainPlan, Vec<ToolIdentity>)> {
     let paths = paths_for_directory_bounded(Paths::default_paths()?, dir, Some(boundary))?;
     let registry = Registry {
@@ -712,13 +721,11 @@ fn task_toolchain(
         boundary: Some(boundary.into()),
         ..Resolver::default()
     };
-    if locked {
-        let lock: ToolchainLock = load_lock_from_root(boundary)?;
-        lock.validate_requirements_bounded(dir, Some(boundary))?;
+    if let Some(lock) = lock {
         resolver.pinned = lock
             .tools
-            .into_iter()
-            .map(|(name, entry)| (name, entry.version))
+            .iter()
+            .map(|(name, entry)| (name.clone(), entry.version.clone()))
             .collect();
     }
     let plan = Activator {

@@ -43,7 +43,11 @@ impl App {
         {
             let mut installer = self.inst.clone();
             installer.require_checksum = true;
+            let external_python = self.act.project_python_venv(&self.cwd)?.is_some();
             for tool in names() {
+                if tool == "python" && external_python {
+                    continue;
+                }
                 let spec = if let Some((spec, _)) = project_requirement(&tool, &self.cwd)? {
                     spec
                 } else {

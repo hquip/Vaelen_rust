@@ -249,7 +249,7 @@ impl App {
             _ => (mirror.as_str(), ""),
         };
         add("ok", "下载镜像".into(), detail.to_owned(), fix);
-        let (bytes, count) = dir_size(&self.paths.downloads());
+        let (bytes, count) = download_cache(&self.paths.downloads(), false)?;
         if count > 0 {
             add(
                 "ok",
@@ -295,12 +295,8 @@ impl App {
 
     pub(crate) fn clean(&self, args: &[String]) -> Result<()> {
         let (_, as_json) = json_flag(args);
-        let dir = self.paths.downloads();
-        let (bytes, count) = dir_size(&dir);
-        if count > 0 {
-            fs::remove_dir_all(&dir).context("清理下载缓存失败")?;
-            fs::create_dir_all(dir)?;
-        }
+        let (bytes, count) =
+            download_cache(&self.paths.downloads(), true).context("清理下载缓存失败")?;
         if as_json {
             return print_json(&json!({"removed":count,"freedBytes":bytes}));
         }
@@ -366,7 +362,7 @@ impl App {
             rows.len(),
             human_size(total)
         );
-        let (bytes, count) = dir_size(&self.paths.downloads());
+        let (bytes, count) = download_cache(&self.paths.downloads(), false)?;
         if count > 0 {
             println!(
                 "另有下载缓存 {count} 个文件 {}（`vsm clean` 可清理）",
@@ -384,6 +380,28 @@ fn path_key(path: &Path) -> String {
     } else {
         clean.to_lowercase()
     }
+}
+
+fn download_cache(root: &Path, remove: bool) -> Result<(u64, usize)> {
+    let mut stats = (0, 0);
+    match fs::symlink_metadata(root) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(stats),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(stats),
+        Err(err) => return Err(err.into()),
+    }
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        if meta.is_file() {
+            if remove {
+                fs::remove_file(entry.path())?;
+            }
+            stats.0 += meta.len();
+            stats.1 += 1;
+        }
+    }
+    Ok(stats)
 }
 
 fn dir_size(root: &Path) -> (u64, usize) {

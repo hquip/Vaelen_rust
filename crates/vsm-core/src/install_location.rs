@@ -19,6 +19,11 @@ impl Paths {
             return Ok(None);
         }
         let base = canonical_path(custom_dir)?;
+        if !self.root.as_os_str().is_empty()
+            && path_within(canonical_path(self.downloads())?, &base)
+        {
+            bail!("安装位置不能位于下载缓存中");
+        }
         let installs = canonical_path(self.installs())?;
         if same_dir(&base, &installs) || same_dir(&base, installs.join(tool)) {
             return Ok(None);
