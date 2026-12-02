@@ -14,5 +14,11 @@ cap-std.workspace = true
 cap-tempfile.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+getrandom.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix.workspace = true

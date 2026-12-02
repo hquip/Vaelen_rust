@@ -1668,6 +1668,8 @@ dependencies = [
  "anyhow",
  "cap-std",
  "cap-tempfile",
+ "getrandom 0.4.3",
+ "rustix",
  "serde",
  "serde_ignored",
  "serde_json",

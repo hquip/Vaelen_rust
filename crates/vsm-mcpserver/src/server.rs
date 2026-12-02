@@ -272,6 +272,19 @@ where
         input: impl Read,
         output: impl Write + Send,
     ) -> AnyResult<()> {
+        self.serve_with_tool_logging(parent, input, output, start_tool)
+    }
+
+    fn serve_with_tool_logging<L>(
+        &self,
+        parent: &CancellationToken,
+        input: impl Read,
+        output: impl Write + Send,
+        log_tool: impl Fn(&str) -> L + Sync,
+    ) -> AnyResult<()>
+    where
+        L: FnOnce(Option<&anyhow::Error>),
+    {
         let finish = start("mcp", "session", Fields::new());
         let session = parent.child(None);
         let output = Mutex::new(output);
@@ -436,11 +449,15 @@ where
                             let token = session.child(Some(&execution));
                             jobs.insert(id.get().to_owned(), token.clone());
                             drop(jobs);
-                            let (pending, output, execution) = (&pending, &output, &execution);
+                            let (pending, output, execution, log_tool) =
+                                (&pending, &output, &execution, &log_tool);
                             scope.spawn(move || {
-                                self.run_call(execution, &token, output, &id, call);
+                                let finish = log_tool(&call.name);
+                                let (result, log_error) = self.run_call(execution, &token, call);
                                 pending.lock().unwrap().remove(id.get());
                                 token.cancel();
+                                respond(output, Some(&id), Ok(result));
+                                finish(log_error.as_ref());
                             });
                         }
                         _ => protocol_error(&output, Some(id), -32601, "Method not found"),
@@ -460,17 +477,9 @@ where
         &self,
         execution: &Execution,
         token: &CancellationToken,
-        output: &Mutex<impl Write>,
-        id: &RawValue,
         call: ToolCall,
-    ) {
-        let finish = start(
-            "mcp",
-            "tool",
-            Fields::from([("tool".into(), json!(call.name))]),
-        );
-        let guard = execution.enter(token);
-        let (result, log_error) = if guard.is_some() {
+    ) -> (Result, Option<anyhow::Error>) {
+        if let Some(_guard) = execution.enter(token) {
             let args = call
                 .arguments
                 .as_deref()
@@ -486,11 +495,12 @@ where
                 tool_error("Cancelled".into()),
                 Some(anyhow!("context canceled")),
             )
-        };
-        respond(output, Some(id), Ok(result));
-        drop(guard);
-        finish(log_error.as_ref());
+        }
     }
+}
+
+fn start_tool(name: &str) -> impl FnOnce(Option<&anyhow::Error>) {
+    start("mcp", "tool", Fields::from([("tool".into(), json!(name))]))
 }
 
 fn tool_error(message: String) -> Result {
@@ -554,6 +564,19 @@ mod tests {
                 + Send
                 + 'static,
         ) -> Self {
+            Self::start_with_tool_logging(call, start_tool)
+        }
+
+        fn start_with_tool_logging<L>(
+            call: impl Fn(&CancellationToken, &str, &RawValue) -> AnyResult<Result>
+                + Sync
+                + Send
+                + 'static,
+            log_tool: impl Fn(&str) -> L + Sync + Send + 'static,
+        ) -> Self
+        where
+            L: FnOnce(Option<&anyhow::Error>),
+        {
             let (input, reader) = mpsc::channel();
             let (writer, responses) = mpsc::channel();
             let (finish, done) = mpsc::channel();
@@ -569,10 +592,11 @@ mod tests {
                     }],
                     call,
                 };
-                let result = server.serve(
+                let result = server.serve_with_tool_logging(
                     &parent,
                     TestInput(reader, Cursor::default()),
                     TestOutput(writer, Vec::new()),
+                    log_tool,
                 );
                 let _ = finish.send(result);
             });
@@ -699,6 +723,60 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("panic"));
+    }
+
+    #[test]
+    fn finished_call_frees_slot_before_completion_logging() {
+        let (first_started, first) = mpsc::sync_channel(1);
+        let (log_started, logging) = mpsc::sync_channel(1);
+        let release_log = CancellationToken::new();
+        let blocked_log = release_log.clone();
+        let logged_first = AtomicBool::new(false);
+        let client = TestClient::start_with_tool_logging(
+            move |ctx, _, args| {
+                if args.get() == r#"{"first":true}"# {
+                    first_started.send(()).unwrap();
+                }
+                ctx.wait_cancelled();
+                Ok(Result::default())
+            },
+            move |_| {
+                let log_started = log_started.clone();
+                let blocked_log = blocked_log.clone();
+                let is_first = !logged_first.swap(true, Ordering::AcqRel);
+                move |_: Option<&anyhow::Error>| {
+                    if is_first {
+                        log_started.send(()).unwrap();
+                        blocked_log.wait_timeout(Duration::from_secs(10));
+                    }
+                }
+            },
+        );
+        client.init();
+        client.send(
+            json!(2),
+            "tools/call",
+            json!({"name": "test", "arguments": {"first": true}}),
+        );
+        first.recv_timeout(Duration::from_secs(5)).unwrap();
+        for id in 3..MAX_PENDING + 2 {
+            client.send(json!(id), "tools/call", json!({"name": "test"}));
+        }
+        client.send(json!("full"), "ping", Value::Null);
+        assert_eq!(client.read()["id"], "full");
+        client.send(
+            Value::Null,
+            "notifications/cancelled",
+            json!({"requestId": 2}),
+        );
+        assert_eq!(client.read()["id"], 2);
+        logging.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        client.send(json!(2), "tools/call", json!({"name": "test"}));
+        client.send(json!("replacement accepted"), "ping", Value::Null);
+        let response = client.read();
+        release_log.cancel();
+        assert_eq!(response["id"], "replacement accepted", "{response}");
     }
 
     #[test]

@@ -72,8 +72,43 @@ pub fn write_root_atomic(root: &Dir, name: impl AsRef<Path>, data: &[u8], mode: 
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
+    #[cfg(unix)]
+    if permissions.is_none() {
+        return replace_with_creation_mode(&dir, name, data, mode);
+    }
     replace(&dir, name, data, permissions, mode)?;
     Ok(())
+}
+
+#[cfg(unix)]
+fn replace_with_creation_mode(
+    dir: &Dir,
+    name: &std::ffi::OsStr,
+    data: &[u8],
+    mode: u32,
+) -> Result<()> {
+    use cap_std::fs::{OpenOptions, OpenOptionsExt};
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).mode(mode & 0o777);
+    loop {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes)
+            .map_err(|err| anyhow::anyhow!("generate temporary name: {err}"))?;
+        let temp = format!(".vsm-write-{:032x}", u128::from_ne_bytes(bytes));
+        let mut file = match dir.open_with(&temp, &options) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let result = file.write_all(data).and_then(|()| file.sync_all());
+        drop(file);
+        let result = result.and_then(|()| dir.rename(&temp, dir, name));
+        if result.is_err() {
+            let _ = dir.remove_file(&temp);
+        }
+        return result.map_err(Into::into);
+    }
 }
 
 pub(crate) fn replace(
@@ -109,6 +144,44 @@ mod tests {
     use super::*;
     use cap_std::ambient_authority;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn new_workspace_file_honors_umask() {
+        const CHILD: &str = "VSM_WORKSPACE_UMASK_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "root_write::tests::new_workspace_file_honors_umask",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("vsm.json");
+        let workspace = crate::Workspace {
+            schema: 1,
+            ..Default::default()
+        };
+        let previous = rustix::process::umask(rustix::fs::Mode::from_bits_truncate(0o077));
+        let result = workspace.save(&path);
+        rustix::process::umask(previous);
+        result.unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn rooted_writes_reject_escaping_or_final_symlinks() {

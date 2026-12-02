@@ -6,6 +6,7 @@ use anyhow::{bail, Context, Result};
 use cap_std::{ambient_authority, fs::Dir};
 use serde::de::{self, DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::io::Read;
@@ -148,11 +149,66 @@ pub fn read_bounded(path: impl AsRef<Path>, limit: u64) -> Result<Vec<u8>> {
 pub fn load_workspace(path: impl AsRef<Path>) -> Result<Workspace> {
     let path = path.as_ref();
     let data = read_bounded(path, 1 << 20)?;
-    let workspace: Workspace = decode_strict(&data).with_context(|| path.display().to_string())?;
+    let workspace = decode_workspace(&data).with_context(|| path.display().to_string())?;
     workspace
         .validate()
         .with_context(|| path.display().to_string())?;
     Ok(workspace)
+}
+
+fn decode_workspace(data: &[u8]) -> Result<Workspace> {
+    const WORKSPACE_FIELDS: &[&str] = &["schema_version", "tools", "env", "env_files", "tasks"];
+    const TASK_FIELDS: &[&str] = &[
+        "description",
+        "command",
+        "depends",
+        "env",
+        "dir",
+        "timeout_seconds",
+        "inputs",
+        "outputs",
+    ];
+    let mut value: Value = decode_strict(data)?;
+    let workspace = value.as_object_mut().context("expected workspace object")?;
+    normalize_fields(workspace, WORKSPACE_FIELDS, Some("schema_version"))?;
+    if let Some(tasks) = workspace.get_mut("tasks").and_then(Value::as_object_mut) {
+        for task in tasks.values_mut() {
+            let task = task.as_object_mut().context("expected task object")?;
+            normalize_fields(task, TASK_FIELDS, None)?;
+        }
+    }
+    Ok(serde_json::from_value(value)?)
+}
+
+fn normalize_fields(
+    object: &mut Map<String, Value>,
+    fields: &[&str],
+    required: Option<&str>,
+) -> Result<()> {
+    for (key, value) in std::mem::take(object) {
+        let folded: String = key
+            .chars()
+            .map(|ch| match ch {
+                'ſ' => 's',
+                'K' => 'k',
+                _ => ch.to_ascii_lowercase(),
+            })
+            .collect();
+        let name = fields
+            .iter()
+            .copied()
+            .find(|name| *name == folded)
+            .unwrap_or(&key);
+        if object.insert(name.to_owned(), value).is_some() {
+            bail!("duplicate JSON key {name:?}");
+        }
+    }
+    for &field in fields {
+        if Some(field) != required && object.get(field).is_some_and(Value::is_null) {
+            object.remove(field);
+        }
+    }
+    Ok(())
 }
 
 fn identifier(name: &str) -> bool {
@@ -331,6 +387,74 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_accepts_null_for_optional_fields_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(WORKSPACE_NAME);
+        for (raw, expected) in [
+            (
+                r#"{"schema_version":1,"tools":null,"env":null,"env_files":null,"tasks":null}"#,
+                r#"{"schema_version":1}"#,
+            ),
+            (
+                r#"{"schema_version":1,"tasks":{"build":{"command":["go"],"description":null,"depends":null,"env":null,"dir":null,"timeout_seconds":null,"inputs":null,"outputs":null},"all":{"command":null,"depends":["build"]}}}"#,
+                r#"{"schema_version":1,"tasks":{"build":{"command":["go"]},"all":{"depends":["build"]}}}"#,
+            ),
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            assert_eq!(
+                load_workspace(&path).unwrap(),
+                decode_strict(expected.as_bytes()).unwrap()
+            );
+        }
+        for raw in [
+            r#"{"schema_version":null}"#,
+            r#"{"schema_version":1,"tools":{"go":null}}"#,
+            r#"{"schema_version":1,"env":{"TOKEN":null}}"#,
+            r#"{"schema_version":1,"tasks":{"build":null}}"#,
+            r#"{"schema_version":1,"tasks":{"build":{"command":[null]}}}"#,
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            assert!(load_workspace(&path).is_err(), "accepted {raw}");
+        }
+    }
+
+    #[test]
+    fn workspace_matches_field_names_without_folding_map_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(WORKSPACE_NAME);
+        std::fs::write(&path, r#"{"Schema_Version":1,"TOOLS":{"Go":"1","go":"2"},"ENV":{"Token":"a","TOKEN":"b"},"TASKS":{"Build":{"Command":["go"],"DeSCripTion":"build","ENV":{"Mixed_Key":"x"}},"All":{"DEPENDS":["Build"]}}}"#).unwrap();
+        let workspace = load_workspace(&path).unwrap();
+        assert_eq!(workspace.tools["Go"], "1");
+        assert_eq!(workspace.tools["go"], "2");
+        assert_eq!(workspace.env["Token"], "a");
+        assert_eq!(workspace.env["TOKEN"], "b");
+        assert_eq!(workspace.tasks["Build"].description, "build");
+        assert_eq!(workspace.tasks["Build"].env["Mixed_Key"], "x");
+        assert_eq!(workspace.tasks["All"].depends, ["Build"]);
+        workspace.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for key in [
+            "schema_version",
+            "tools",
+            "env",
+            "tasks",
+            "command",
+            "description",
+            "depends",
+        ] {
+            assert!(text.contains(&format!("\"{key}\"")));
+        }
+        for raw in [
+            r#"{"schema_version":1,"UNRECOGNIZED":null}"#,
+            r#"{"schema_version":1,"Tasks":{"Build":{"Command":["go"],"OUTPUS":[]}}}"#,
+            r#"{"schema_version":1,"Schema_Version":2}"#,
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            assert!(load_workspace(&path).is_err(), "accepted {raw}");
+        }
+    }
 
     #[test]
     fn workspace_rejects_ambiguous_and_unsafe_configuration() {
