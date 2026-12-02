@@ -9,7 +9,7 @@ use vsm_config::{
     workspace::{decode_strict, read_bounded},
 };
 
-use crate::lock::{lock_database, DatabaseLock};
+use crate::lock::{lock_database, lock_database_shared, DatabaseLock};
 use crate::manager::Manager;
 use crate::model::{validate, Credential, Instance, NAME_PATTERN, OWNER_PATTERN};
 
@@ -50,6 +50,10 @@ fn reject_link(path: &Path) -> Result<()> {
 }
 
 pub(crate) fn open_lock_file(dir: &Path, name: &str, link_error: &str) -> Result<DatabaseLock> {
+    lock_database(open_lock(dir, name, link_error)?)
+}
+
+fn open_lock(dir: &Path, name: &str, link_error: &str) -> Result<fs::File> {
     let path = dir.join(name);
     if fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) || fs::read_link(&path).is_ok() {
         bail!("{link_error}");
@@ -61,7 +65,7 @@ pub(crate) fn open_lock_file(dir: &Path, name: &str, link_error: &str) -> Result
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    lock_database(options.open(path)?)
+    Ok(options.open(path)?)
 }
 
 impl Manager {
@@ -192,5 +196,14 @@ impl Manager {
         }
         self.ensure(&["instances", name])?;
         open_lock_file(&self.path(name, &[]), ".lock", "数据库锁文件不能是链接")
+    }
+
+    pub(crate) fn shared_lock(&self, name: &str) -> Result<DatabaseLock> {
+        if !NAME_PATTERN.is_match(name) {
+            bail!("无效数据库实例名称");
+        }
+        self.check_directories(name)?;
+        let file = open_lock(&self.path(name, &[]), ".lock", "数据库锁文件不能是链接")?;
+        lock_database_shared(file)
     }
 }

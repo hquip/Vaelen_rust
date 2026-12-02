@@ -42,6 +42,7 @@ pub(crate) struct ContainerInfo {
 
 pub(crate) const OWNER_LABEL: &str = "io.github.hquip.vsm.database.owner";
 const VERSION_LABEL: &str = "io.github.hquip.vsm.database.version";
+const SERVER_CONF: &str = "/etc/vsm-server.conf";
 
 pub(crate) fn container_name(i: &Instance) -> String {
     let hash = Sha256::digest(i.version.as_bytes());
@@ -334,13 +335,18 @@ impl DockerDriver {
             &image_id,
         ]);
         if i.engine == "redis" || i.engine == "valkey" {
-            args.extend(strings(&[
-                &e.server,
-                "--appendonly",
-                "yes",
-                "--requirepass",
-                &creds.password,
-            ]));
+            // The password goes in a mounted config file, never on a command line
+            // that other local users can read from the process list.
+            let conf = m.version_path(i, &["docker-server.conf"]);
+            let settings = format!("appendonly yes\nrequirepass {}\n", creds.password);
+            // Readable by the container's server user; the 0700 instance directory
+            // keeps it private on the host.
+            write_file_atomic(&conf, settings.as_bytes(), 0o644)?;
+            let source = format!("source={}", conf.display()).replace('"', "\"\"");
+            let mount = format!("type=bind,\"{source}\",target={SERVER_CONF},readonly");
+            let at = args.len() - 1;
+            args.splice(at..at, strings(&["--mount", &mount]));
+            args.extend(strings(&[&e.server, SERVER_CONF]));
         }
         m.progress(&format!("正在启动 {} {} 并等待就绪", i.engine, i.version));
         self.command(m, ctx, &args, &Env::new())?;
@@ -427,6 +433,7 @@ mod tests {
     use super::*;
     use crate::test_support::{plain_manager, request};
     use serde_json::json;
+    use std::fs;
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -478,6 +485,66 @@ mod tests {
                     "foreign resource changed: {call}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn redis_password_stays_out_of_docker_arguments() {
+        for engine in ["redis", "valkey"] {
+            let (_dir, mut m) = plain_manager();
+            m.use_(&Context::background(), request("dev", engine, "7.4"))
+                .unwrap();
+            let i = m.load("dev").unwrap();
+            let owner = i.owner.clone();
+            let digest = format!("sha256:{}", "c".repeat(64));
+            let calls = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+            let seen = calls.clone();
+            let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            m.runner = Some(Arc::new(move |_, _, args: &[String], _| {
+                seen.lock().unwrap().push(args.to_vec());
+                let command = args.join(" ");
+                let running = started.load(std::sync::atomic::Ordering::SeqCst);
+                match args[0].as_str() {
+                    "pull" => Ok(Vec::new()),
+                    "image" => Ok(digest.clone().into_bytes()),
+                    "run" if args[1] == "--rm" => Ok(b"Server v=7.4.1".to_vec()),
+                    "run" => {
+                        started.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(Vec::new())
+                    }
+                    "volume" if args[1] == "inspect" => bail!("No such volume"),
+                    "volume" => Ok(Vec::new()),
+                    "container" if args[1] == "inspect" && running => {
+                        let labels = json!({ OWNER_LABEL: owner, VERSION_LABEL: "7.4" });
+                        let data = json!({"Image": digest, "State": {"Running": true}, "Config": {"Labels": labels}});
+                        Ok(data.to_string().into_bytes())
+                    }
+                    "container" if args[1] == "inspect" => bail!("No such container"),
+                    "exec" => Ok(b"PONG".to_vec()),
+                    _ => bail!("unexpected command: {command}"),
+                }
+            }));
+            m.start(&Context::background(), "dev").unwrap();
+            let password = m.credentials(&i).unwrap().password;
+            let calls = calls.lock().unwrap();
+            for call in calls.iter() {
+                assert!(
+                    call.iter().all(|arg| !arg.contains(&password)),
+                    "password on docker command line: {call:?}"
+                );
+            }
+            let run = calls
+                .iter()
+                .find(|c| c[0] == "run" && c[1] == "--detach")
+                .unwrap();
+            let conf = m.version_path(&i, &["docker-server.conf"]);
+            assert!(run.iter().any(|a| a.contains(&conf.display().to_string())));
+            assert_eq!(
+                &run[run.len() - 2..],
+                [format!("{engine}-server"), SERVER_CONF.into()]
+            );
+            let text = fs::read_to_string(conf).unwrap();
+            assert!(text.contains(&format!("requirepass {password}")));
         }
     }
 
