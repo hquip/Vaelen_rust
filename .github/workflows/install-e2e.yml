@@ -1,0 +1,85 @@
+name: Install and launch
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Install and launch (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: install-e2e
+      - name: Install Linux GUI and screenshot dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth xdotool imagemagick fonts-noto-cjk
+      - name: Build CLI and GUI
+        run: cargo build --locked -p vsm -p vsm-gui --features tauri/custom-protocol
+      - name: Set isolated VSM home
+        shell: bash
+        run: echo "VSM_HOME=$RUNNER_TEMP/vaelen-smoke/vsm-home" >> "$GITHUB_ENV"
+      - name: Verify CLI installer and installed commands
+        run: python scripts/test-install-e2e.py target/debug "${{ runner.temp }}/vaelen-smoke"
+      - name: Launch Linux GUI and capture its window
+        if: runner.os == 'Linux'
+        run: |
+          cp target/debug/vsm-gui "${{ runner.temp }}/vaelen-smoke/installed bin/vsm-gui"
+          xvfb-run -a bash scripts/test-gui-linux.sh "${{ runner.temp }}/vaelen-smoke/installed bin/vsm-gui" vsm-gui.png
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: vsm-gui-linux-screenshot
+          path: vsm-gui.png
+          if-no-files-found: error
+      - name: Package and launch the macOS app
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          work="${{ runner.temp }}/vaelen-smoke"
+          bash scripts/package-macos.sh "$work/installed bin/vsm" target/debug/vsm-gui "$work"
+          ditto -x -k "$work/vsm-gui-macos-universal.zip" "$work"
+          codesign --verify --deep --strict "$work/VSM.app"
+          "$work/VSM.app/Contents/MacOS/vsm-gui" &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          sleep 8
+          kill -0 "$pid"
+          echo 'VSM.app stayed running.'
+      - name: Launch Windows GUI and check its main window
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $gui = Join-Path '${{ runner.temp }}' 'vaelen-smoke/installed bin/vsm-gui.exe'
+          Copy-Item target/debug/vsm-gui.exe -Destination $gui
+          $process = Start-Process -FilePath $gui -PassThru
+          try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(45)
+            do {
+              $process.Refresh()
+              if ($process.HasExited) { throw "VSM GUI exited with code $($process.ExitCode)" }
+              if ($process.MainWindowTitle -like 'VSM*') { break }
+              Start-Sleep -Seconds 1
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if ($process.MainWindowTitle -notlike 'VSM*') { throw 'VSM GUI did not open a main window.' }
+            Write-Output "Opened Windows GUI: $($process.MainWindowTitle)"
+          } finally {
+            if (-not $process.HasExited) { Stop-Process -Id $process.Id; $process.WaitForExit() }
+          }
