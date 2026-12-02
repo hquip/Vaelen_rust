@@ -26,6 +26,11 @@ pub mod util;
 pub mod zig;
 pub mod zig_artifact;
 
+#[cfg(test)]
+mod fixtures;
+
+pub use manifest::{Manifest, ManifestSource};
 pub use plugin::{
     go_arch, go_os, Artifact, ArtifactProvider, Checksummer, InstallPreparer, Plugin, Target,
 };
+pub use support::ToolSupport;
