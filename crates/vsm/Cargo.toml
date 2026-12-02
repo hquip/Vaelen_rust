@@ -1,0 +1,30 @@
+[package]
+name = "vsm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "vsm"
+path = "src/main.rs"
+
+[lib]
+name = "vsm_cli"
+path = "src/lib.rs"
+
+[dependencies]
+vsm-buildinfo = { path = "../vsm-buildinfo" }
+vsm-config = { path = "../vsm-config" }
+vsm-core = { path = "../vsm-core" }
+vsm-database = { path = "../vsm-database" }
+vsm-logging = { path = "../vsm-logging" }
+vsm-mcpconfig = { path = "../vsm-mcpconfig" }
+vsm-mcpserver = { path = "../vsm-mcpserver" }
+vsm-netcfg = { path = "../vsm-netcfg" }
+vsm-plugin = { path = "../vsm-plugin" }
+vsm-updater = { path = "../vsm-updater" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true

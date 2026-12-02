@@ -1,0 +1,12 @@
+[package]
+name = "vsm-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Piece 12 turns this into a Tauri v2 app serving frontend/dist through a
+# window.go.main.App / window.runtime compatibility bridge.
+
+[dependencies]
+vsm-buildinfo = { path = "../vsm-buildinfo" }

@@ -1,0 +1,18 @@
+[package]
+name = "vsm-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vsm-buildinfo = { path = "../vsm-buildinfo" }
+vsm-config = { path = "../vsm-config" }
+vsm-logging = { path = "../vsm-logging" }
+vsm-mcpserver = { path = "../vsm-mcpserver" }
+vsm-netcfg = { path = "../vsm-netcfg" }
+vsm-plugin = { path = "../vsm-plugin" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "vsm-updater"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vsm-core = { path = "../vsm-core" }
+vsm-logging = { path = "../vsm-logging" }
+vsm-netcfg = { path = "../vsm-netcfg" }
+vsm-plugin = { path = "../vsm-plugin" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
