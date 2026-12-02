@@ -26,11 +26,11 @@ use vsm_mcpserver::server::CancellationToken;
 use vsm_plugin::{github_backend::definition_id, registry::get, Target};
 
 use crate::{
-    lockfile::{check_installed_artifact, load_lock, ARTIFACT_RECEIPT_NAME, LOCK_NAME},
+    lockfile::{check_installed_artifact, load_lock_from_root, ARTIFACT_RECEIPT_NAME, LOCK_NAME},
     project::{find_project_bounded, paths_for_directory_bounded},
     project_command::{append_bounded, capture, success, ExitCodeError},
     safety::{canonical_path, not_found, open_root, relative_within},
-    workspace::{find_workspace, Workspace},
+    workspace::{find_workspace, find_workspace_bounded, Workspace},
     Activator, Paths, Registry, Resolution, Resolver, ToolchainLock,
 };
 
@@ -175,28 +175,51 @@ pub fn run_tasks(
     names: &[String],
     options: TaskOptions<'_>,
 ) -> (TaskReport, Result<()>) {
-    let mut report = TaskReport::default();
-    let result = run_tasks_inner(
+    run_tasks_with_workspace(
         parent,
-        dir.as_ref(),
+        task_workspace(dir.as_ref()),
         executable.as_ref(),
         names,
-        &options,
-        &mut report,
-    );
+        options,
+    )
+}
+
+pub fn run_tasks_in_project(
+    parent: &CancellationToken,
+    root: impl AsRef<Path>,
+    executable: impl AsRef<Path>,
+    names: &[String],
+    options: TaskOptions<'_>,
+) -> (TaskReport, Result<()>) {
+    let root = root.as_ref();
+    let workspace = find_workspace_bounded(root, Some(root))
+        .and_then(|workspace| workspace.context("没有 vsm.json；运行 vsm project configure"));
+    run_tasks_with_workspace(parent, workspace, executable.as_ref(), names, options)
+}
+
+fn run_tasks_with_workspace(
+    parent: &CancellationToken,
+    workspace: Result<Workspace>,
+    executable: &Path,
+    names: &[String],
+    options: TaskOptions<'_>,
+) -> (TaskReport, Result<()>) {
+    let mut report = TaskReport::default();
+    let result = workspace.and_then(|workspace| {
+        run_tasks_inner(parent, workspace, executable, names, &options, &mut report)
+    });
     report.success = result.is_ok();
     (report, result)
 }
 
 fn run_tasks_inner(
     parent: &CancellationToken,
-    dir: &Path,
+    workspace: Workspace,
     executable: &Path,
     names: &[String],
     options: &TaskOptions<'_>,
     report: &mut TaskReport,
 ) -> Result<()> {
-    let workspace = task_workspace(dir)?;
     let plan = plan(&workspace, names)?;
     report.root = plan.root;
     if names.is_empty() {
@@ -206,10 +229,13 @@ fn run_tasks_inner(
         bail!("任务配置尚未信任或已变更；检查 vsm.json 后运行 vsm project trust");
     }
     if options.locked {
-        let lock = load_lock(dir)?;
-        lock.validate_requirements_bounded(dir, Some(&workspace.root))?;
-        let paths =
-            paths_for_directory_bounded(Paths::default_paths()?, dir, Some(&workspace.root))?;
+        let lock = load_lock_from_root(&workspace.root)?;
+        lock.validate_requirements_bounded(&workspace.root, Some(&workspace.root))?;
+        let paths = paths_for_directory_bounded(
+            Paths::default_paths()?,
+            &workspace.root,
+            Some(&workspace.root),
+        )?;
         let target = Target::current();
         let target = format!("{}/{}", target.os, target.arch);
         for (tool, entry) in lock.tools {
@@ -687,7 +713,7 @@ fn task_toolchain(
         ..Resolver::default()
     };
     if locked {
-        let lock: ToolchainLock = load_lock(dir)?;
+        let lock: ToolchainLock = load_lock_from_root(boundary)?;
         lock.validate_requirements_bounded(dir, Some(boundary))?;
         resolver.pinned = lock
             .tools

@@ -117,7 +117,11 @@ pub(crate) fn valid_artifact(a: &Artifact) -> Result<()> {
 }
 
 pub fn load_lock(dir: impl AsRef<Path>) -> Result<ToolchainLock> {
-    let lock = read_lock(dir.as_ref())?;
+    load_lock_from_root(&workspace_root(dir)?)
+}
+
+pub(crate) fn load_lock_from_root(root: &Path) -> Result<ToolchainLock> {
+    let lock = read_lock_from_root(root)?;
     for tool in lock.tools.keys() {
         if plugin_get(tool).is_none() {
             bail!("locked tool {tool} is not registered");
@@ -129,7 +133,10 @@ pub fn load_lock(dir: impl AsRef<Path>) -> Result<ToolchainLock> {
 /// Parsing an old lock does not require removed tool sources to remain
 /// registered. Execution still uses `load_lock` and validates every source.
 fn read_lock(dir: &Path) -> Result<ToolchainLock> {
-    let root = workspace_root(dir)?;
+    read_lock_from_root(&workspace_root(dir)?)
+}
+
+fn read_lock_from_root(root: &Path) -> Result<ToolchainLock> {
     let data = read_bounded(root.join(LOCK_NAME), 4 << 20)?;
     let lock: ToolchainLock = decode_strict(&data)?;
     if lock.schema != 1 || lock.tools.len() > 256 {

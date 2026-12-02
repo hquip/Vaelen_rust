@@ -142,7 +142,7 @@ fn resolver(paths: &Paths) -> Resolver {
     }
 }
 
-pub(crate) fn find_executable(directories: &[String], name: &str) -> Option<PathBuf> {
+pub fn find_executable(directories: &[String], name: &str) -> Option<PathBuf> {
     validate_component(name).ok()?;
     let extensions: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd", ".bat", ""]
