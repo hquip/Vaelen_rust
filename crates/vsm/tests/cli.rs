@@ -1214,7 +1214,6 @@ exit
 #[cfg(windows)]
 #[test]
 fn cmd_global_selection_changes_in_same_running_session() {
-    use std::os::windows::process::CommandExt;
     let home = tempdir().unwrap();
     let cwd = tempdir().unwrap();
     let tool = |version| {
@@ -1250,24 +1249,26 @@ fn cmd_global_selection_changes_in_same_running_session() {
     .unwrap();
     let shell = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
     let directory = vsm_core::project::project_directory(cwd.path()).unwrap();
-    let output = stdout(
-        Command::new(shell)
-            .current_dir(&directory)
-            .env("VSM_HOME", home.path())
-            .env("PATH", path)
-            .env("VSM_TEST_CLI", env!("CARGO_BIN_EXE_vsm"))
-            .env("VSM_PROJECT_BOUNDARY", &directory)
-            .env_remove("VSM_JAVA_VERSION")
-            .raw_arg(format!("/D /V:OFF /S /C \"\"{}\"\"", startup.display()))
-            .output()
-            .unwrap(),
-    );
+    let result = Command::new(shell)
+        .current_dir(&directory)
+        .env("VSM_HOME", home.path())
+        .env("PATH", path)
+        .env("PATHEXT", ".EXE;.CMD")
+        .env("VSM_TEST_CLI", env!("CARGO_BIN_EXE_vsm"))
+        .env("VSM_PROJECT_BOUNDARY", &directory)
+        .env_remove("VSM_JAVA_VERSION")
+        .args(["/D", "/V:OFF", "/C", "same-session.cmd"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let output = stdout(result);
     assert_eq!(
         output
             .lines()
             .filter(|line| matches!(*line, "17.0.14" | "21.0.1"))
             .collect::<Vec<_>>(),
-        ["17.0.14", "21.0.1", "17.0.14"]
+        ["17.0.14", "21.0.1", "17.0.14"],
+        "{output}"
     );
 }
 
