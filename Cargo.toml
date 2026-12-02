@@ -25,8 +25,13 @@ repository = "https://github.com/hquip/Vaelen_rust"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
+serde_ignored = "0.1"
 serde_json = "1"
 anyhow = "1"
+cap-std = "3.4"
+cap-tempfile = "3.4"
+rustix = { version = "1", features = ["process"] }
+tempfile = "3"
 thiserror = "2"
 
 [profile.release]
