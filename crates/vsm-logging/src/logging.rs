@@ -314,8 +314,24 @@ impl Store {
             .open_dir_nofollow("logs")
             .context("日志目录不能是链接: logs")?;
         Self::regular_file(&root, ".lock")?;
+        let mut options = log_options();
+        options.read(true).write(true);
+        // On macOS, a nonexclusive openat with O_CREAT can fail with ENOENT
+        // when it loses a creation race.
         let lock = root
-            .open_with(".lock", log_options().create(true).read(true).write(true))?
+            .open_with(".lock", &options)
+            .or_else(|error| {
+                if error.kind() != io::ErrorKind::NotFound {
+                    return Err(error);
+                }
+                match root.open_with(".lock", options.clone().create_new(true)) {
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        root.open_with(".lock", &options)
+                    }
+                    result => result,
+                }
+            })
+            .context("无法打开日志锁: .lock")?
             .into_std();
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -487,7 +503,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::{Barrier, Mutex, MutexGuard};
     use tempfile::TempDir;
 
     static ENV: Mutex<()> = Mutex::new(());
@@ -652,6 +668,43 @@ mod tests {
         let snapshot = store.read(100, "").unwrap();
         assert!(snapshot.entries.is_empty() && snapshot.files.is_empty());
         assert!(keep.is_file());
+    }
+
+    #[test]
+    fn concurrent_first_open_of_log_lock() {
+        let stores: Vec<_> = (0..64)
+            .map(|_| {
+                let home = tempfile::tempdir().unwrap();
+                let dir = home.path().join("logs");
+                fs::create_dir(&dir).unwrap();
+                (
+                    home,
+                    Store {
+                        dir,
+                        max_bytes: 2 << 20,
+                        backups: 3,
+                    },
+                )
+            })
+            .collect();
+        let start = Barrier::new(8);
+        thread::scope(|scope| {
+            let writers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut result = Ok(());
+                        for (_, store) in &stores {
+                            start.wait();
+                            result = result.and(store.locked(|_| Ok(())));
+                        }
+                        result
+                    })
+                })
+                .collect();
+            for writer in writers {
+                writer.join().unwrap().unwrap();
+            }
+        });
     }
 
     #[test]
