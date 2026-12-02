@@ -354,16 +354,7 @@ impl Installer {
             );
         }
         if is_link(&dest) {
-            let mut target = fs::read_link(&dest)
-                .ok()
-                .filter(|p| !p.as_os_str().is_empty())
-                .or_else(|| fs::canonicalize(&dest).ok())
-                .unwrap_or_default();
-            if !target.as_os_str().is_empty() && !target.is_absolute() {
-                if let Some(parent) = dest.parent() {
-                    target = parent.join(target);
-                }
-            }
+            let target = read_link_target(&dest);
             let receipt = match owned_receipt(&dest, &target, tool, version) {
                 Ok(r) => r,
                 Err(err) if not_found(&err) => None,
@@ -800,21 +791,43 @@ fn copy_dir_walk(source: &Dir, target_root: &Dir, src_base: &Path, rel: &Path) -
     Ok(())
 }
 
+fn read_link_target(dest: &Path) -> PathBuf {
+    let mut target = fs::read_link(dest)
+        .ok()
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| fs::canonicalize(dest).ok())
+        .unwrap_or_default();
+    if !target.as_os_str().is_empty() && !target.is_absolute() {
+        if let Some(parent) = dest.parent() {
+            target = parent.join(target);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let s = target.to_string_lossy();
+        if let Some(rest) = s
+            .strip_prefix(r"\\?\UNC\")
+            .or_else(|| s.strip_prefix(r"\??\UNC\"))
+        {
+            target = PathBuf::from(format!(r"\\{rest}"));
+        } else if let Some(rest) = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix(r"\??\")) {
+            target = PathBuf::from(rest);
+        }
+    }
+    target
+}
+
 /// Reports the real target directory of an install entry and whether vsm owns it.
 pub fn install_target(dest: &Path) -> (PathBuf, bool) {
     if !is_link(dest) {
         return (dest.to_path_buf(), true);
     }
-    let mut target = fs::read_link(dest)
-        .ok()
-        .filter(|p| !p.as_os_str().is_empty())
-        .or_else(|| fs::canonicalize(dest).ok())
-        .unwrap_or_else(|| dest.to_path_buf());
-    if !target.is_absolute() {
-        if let Some(parent) = dest.parent() {
-            target = parent.join(target);
-        }
-    }
+    let target = read_link_target(dest);
+    let target = if target.as_os_str().is_empty() {
+        dest.to_path_buf()
+    } else {
+        target
+    };
     let version = dest.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let tool = dest
         .parent()
@@ -950,7 +963,10 @@ mod tests {
         assert!(file_exists(&real.join(INSTALL_MARKER)));
         let (got, owned) = install_target(&dest);
         assert!(owned);
-        assert!(crate::safety::same_dir(&got, &real));
+        assert!(crate::safety::same_dir(
+            canonical_path(&got).unwrap(),
+            canonical_path(&real).unwrap()
+        ));
     }
 
     #[test]
