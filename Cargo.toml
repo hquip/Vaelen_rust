@@ -34,8 +34,10 @@ cap-std = "3.4"
 cap-tempfile = "3.4"
 chrono = "0.4"
 dirs = "6"
+flate2 = "1"
 fs2 = "0.4"
 getrandom = "0.4"
+hex = "0.4"
 ipnet = "2"
 object = { version = "0.36", default-features = false, features = ["read", "std"] }
 percent-encoding = "2"
@@ -46,10 +48,12 @@ roxmltree = "0.20"
 rustix = { version = "1", features = ["process"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sha2 = "0.10"
+tar = "0.4"
 tempfile = "3"
 junction = "1"
 url = "2"
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+xz2 = "0.1"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [profile.release]
