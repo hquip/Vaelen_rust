@@ -658,12 +658,13 @@ mod tests {
     fn concurrent_processes_and_goroutines() {
         let _env = TestStore::new();
         let store = default().unwrap();
-        let mut children: Vec<_> = (0..4)
+        let children: Vec<_> = (0..4)
             .map(|_| {
                 process::Command::new(env::current_exe().unwrap())
                     .args(["--exact", "logging::tests::log_writer_process"])
                     .env("VSM_TEST_LOG_WRITER", "1")
-                    .stdout(process::Stdio::null())
+                    .stdout(process::Stdio::piped())
+                    .stderr(process::Stdio::piped())
                     .spawn()
                     .unwrap()
             })
@@ -679,8 +680,19 @@ mod tests {
                 });
             }
         });
-        for child in &mut children {
-            assert!(child.wait().unwrap().success());
+        let outputs: Vec<_> = children
+            .into_iter()
+            .map(|child| (child.id(), child.wait_with_output()))
+            .collect();
+        for (pid, output) in outputs {
+            let output = output.unwrap();
+            assert!(
+                output.status.success(),
+                "log writer child {pid} exited with {}\nstdout:\n{}\nstderr:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
         }
         assert_eq!(store.read(1000, "").unwrap().entries.len(), 160);
     }

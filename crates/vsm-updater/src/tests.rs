@@ -10,12 +10,12 @@ use serde_json::json;
 use std::{
     collections::HashMap,
     fs,
-    io::{BufRead, BufReader, Write},
-    net::{TcpListener, TcpStream},
+    io::{self, BufRead, BufReader, Read, Write},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicUsize, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
         mpsc, Arc, Condvar, Mutex, OnceLock,
     },
     thread,
@@ -25,6 +25,7 @@ use tempfile::{tempdir, TempDir};
 
 const REPOSITORY: &str = "https://github.com/hquip/Vaelen_rust";
 const VERSION: &str = "v1.0.5";
+const FIXTURE_IDLE: Duration = Duration::from_secs(2);
 
 fn asset(name: String, data: &[u8]) -> Asset {
     Asset {
@@ -64,27 +65,30 @@ impl Request {
 }
 
 struct Server {
+    addr: SocketAddr,
     url: String,
     server: Option<thread::JoinHandle<()>>,
-    stop: mpsc::Sender<()>,
+    stopping: Arc<AtomicBool>,
 }
 
 impl Server {
     fn new(handler: impl Fn(Request, TcpStream) + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}");
         let handler = Arc::new(handler);
-        let (stop, stopping) = mpsc::channel();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop = stopping.clone();
         let server = thread::spawn(move || {
             let mut requests = Vec::new();
-            while stopping.try_recv().is_err() {
-                let Ok((stream, _)) = listener.accept() else {
-                    thread::sleep(Duration::from_millis(1));
-                    continue;
-                };
+            loop {
+                let (stream, _) = listener.accept().unwrap();
+                if stop.load(SeqCst) {
+                    break;
+                }
                 let handler = handler.clone();
                 requests.push(thread::spawn(move || {
+                    stream.set_nodelay(true).unwrap();
                     stream
                         .set_read_timeout(Some(Duration::from_secs(5)))
                         .unwrap();
@@ -112,9 +116,10 @@ impl Server {
             }
         });
         Self {
+            addr,
             url,
             server: Some(server),
-            stop,
+            stopping,
         }
     }
 
@@ -136,13 +141,14 @@ impl Server {
     }
 
     fn standard_client(&self) -> Client {
-        self.client(Duration::from_secs(2), 8 << 20)
+        self.client(FIXTURE_IDLE, 8 << 20)
     }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
+        self.stopping.store(true, SeqCst);
+        let _ = TcpStream::connect(self.addr);
         let joined = self.server.take().unwrap().join();
         if !thread::panicking() {
             joined.unwrap();
@@ -151,8 +157,23 @@ impl Drop for Server {
 }
 
 fn send(stream: &mut TcpStream, status: u16, length: usize, headers: &str, data: &[u8]) {
-    let _ = write!(stream, "HTTP/1.1 {status} Fixture\r\nConnection: close\r\nContent-Length: {length}\r\n{headers}\r\n");
-    let _ = stream.write_all(data);
+    let mut response = format!(
+        "HTTP/1.1 {status} Fixture\r\nConnection: close\r\nContent-Length: {length}\r\n{headers}\r\n"
+    ).into_bytes();
+    response.extend_from_slice(data);
+    let _ = stream.write_all(&response);
+}
+
+fn stall_until_disconnected(mut stream: TcpStream) {
+    match stream.read(&mut [0]) {
+        Ok(0) => {}
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+            ) => {}
+        result => panic!("expected client to disconnect from stalled response, got {result:?}"),
+    }
 }
 
 fn ok(stream: &mut TcpStream, data: &[u8]) {
@@ -552,21 +573,34 @@ fn streaming_progress_arrives_before_download_finishes() {
 fn retry_progress_resets_bytes_and_reports_attempt() {
     let data = [42; 512];
     let count = AtomicUsize::new(0);
+    let (ack, observed) = mpsc::channel();
+    let observed = Mutex::new(observed);
     let server = Server::new(move |request, mut stream| {
         if count.fetch_add(1, SeqCst) == 0 {
             send(&mut stream, 200, data.len(), "", &[9; 100]);
+            observed.lock().unwrap().recv_timeout(FIXTURE_IDLE).unwrap();
+            stream.shutdown(Shutdown::Write).unwrap();
         } else {
             assert_eq!(request.headers["range"], "bytes=100-511");
             ok(&mut stream, &data);
         }
     });
-    let (client, seen) = capture(server.standard_client());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let progress = seen.clone();
+    let client = server.standard_client().with_progress(move |p| {
+        if p.attempt == 1 && p.stage == "downloading" && p.downloaded > 0 {
+            ack.send(()).unwrap();
+        }
+        progress.lock().unwrap().push(p);
+    });
     verified(&client, &info(&data), &data);
     let seen = seen.lock().unwrap();
     for downloaded in [0, data.len() as u64] {
-        assert!(seen
-            .iter()
-            .any(|p| p.stage == "downloading" && p.attempt == 2 && p.downloaded == downloaded));
+        assert!(
+            seen.iter()
+                .any(|p| p.stage == "downloading" && p.attempt == 2 && p.downloaded == downloaded),
+            "missing {downloaded} bytes on attempt 2: {seen:?}"
+        );
     }
 }
 
@@ -754,10 +788,6 @@ fn download_mirror_fallback_preserves_official_checksum() {
     }
 }
 
-fn idle() -> Duration {
-    Duration::from_millis(150)
-}
-
 #[test]
 fn update_download_switches_official_route_on_no_response() {
     let data = b"release";
@@ -771,10 +801,10 @@ fn update_download_switches_official_route_on_no_response() {
             ok(&mut stream, data);
         } else {
             count.fetch_add(1, SeqCst);
-            thread::sleep(idle() * 3);
+            stall_until_disconnected(stream);
         }
     });
-    verified(&server.client(idle(), usize::MAX), &info, data);
+    verified(&server.standard_client(), &info, data);
     assert_eq!(direct.load(SeqCst), 1);
 }
 
@@ -789,10 +819,10 @@ fn update_download_body_stall_resumes_through_official_api() {
             partial(&mut stream, 100, 511, data.len(), &data[100..]);
         } else {
             send(&mut stream, 200, data.len(), "", &data[..100]);
-            thread::sleep(idle() * 3);
+            stall_until_disconnected(stream);
         }
     });
-    verified(&server.client(idle(), usize::MAX), &info, &data);
+    verified(&server.standard_client(), &info, &data);
 }
 
 #[test]
@@ -926,11 +956,11 @@ fn update_download_reuses_resolved_cdn_after_stalled_route() {
         } else if request.path.ends_with("/assets/123") {
             send(&mut stream, 302, 0, "Location: /cdn\r\n", b"");
         } else {
-            thread::sleep(idle() * 3);
+            stall_until_disconnected(stream);
         }
     });
-    verified(&server.client(idle(), 1024), &info, &data);
+    verified(&server.client(FIXTURE_IDLE, 1024), &info, &data);
     let calls = requests.lock().unwrap();
-    assert_eq!(calls.len(), 7);
+    assert_eq!(calls.len(), 7, "unexpected requests: {calls:?}");
     assert_eq!(calls.iter().filter(|p| p.as_str() == "/cdn").count(), 5);
 }
