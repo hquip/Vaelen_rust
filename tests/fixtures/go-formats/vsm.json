@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "tools": {
+    "format_fixture": "1.2.3"
+  }
+}

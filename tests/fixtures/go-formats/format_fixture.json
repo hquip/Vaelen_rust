@@ -1,0 +1,20 @@
+{
+  "notes": "Go \u0026 Rust fixture",
+  "name": "format_fixture",
+  "source": {
+    "type": "github-releases",
+    "repo": "unused/metadata",
+    "stripPrefix": ""
+  },
+  "url": "https://example.com/{version}/{asset}?download=1\u0026source=fixture",
+  "assets": {
+    "linux/amd64": "linux.tar.gz",
+    "windows/amd64": "windows.zip"
+  },
+  "bin": "",
+  "env": null,
+  "checksums": {
+    "1.2.3/linux/amd64": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "1.2.3/windows/amd64": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+  }
+}
