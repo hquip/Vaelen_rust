@@ -6,11 +6,12 @@ use crate::{
     Progress,
 };
 use anyhow::{anyhow, ensure, Result as Fallible};
-use reqwest::{header, StatusCode};
+use reqwest::{header, Method, StatusCode};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use std::{
     cmp::Ordering,
+    collections::HashSet,
     io::Read,
     path::PathBuf,
     sync::{
@@ -48,6 +49,10 @@ pub(crate) const API: &str = "https://api.github.com/repos/hquip/Vaelen_rust/rel
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(600);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 const ASSET_LIMIT: u64 = 256 << 20;
+
+#[derive(Debug, thiserror::Error)]
+#[error("GitHub 请求失败: HTTP {0}（检查代理、网络或 API 限流）")]
+struct ApiRateLimited(u16);
 
 fn empty_if_null<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
@@ -202,7 +207,21 @@ impl Client {
             #[serde(default)]
             assets: Vec<Asset>,
         }
-        let data = self.get(ctx, &endpoint, 4 << 20)?;
+        let data = match self.get(ctx, &endpoint, 4 << 20) {
+            Ok(data) => data,
+            Err(err) => {
+                let Some(rate_limited) = err.downcast_ref::<ApiRateLimited>() else {
+                    return Err(err);
+                };
+                vsm_logging::record(
+                    "info",
+                    "updater",
+                    "metadata.web.fallback",
+                    [("status".into(), json!(rate_limited.0))].into(),
+                );
+                return self.check_release_web(ctx, current, version);
+            }
+        };
         let release: Release = serde_json::from_slice(&data)
             .map_err(|err| anyhow!("GitHub Release 元数据无效: {err}"))?;
         ensure!(
@@ -224,9 +243,121 @@ impl Client {
         })
     }
 
+    fn check_release_web(&self, ctx: &Context, current: &str, version: &str) -> Fallible<Info> {
+        let tag = if version.is_empty() {
+            self.latest_tag_from_web(ctx)?
+        } else {
+            format!("v{}", without_v(version))
+        };
+        let sums_url = format!("{REPOSITORY}/releases/download/{tag}/SHA256SUMS");
+        let data = self.get(ctx, &sums_url, 64 << 10)?;
+        let assets = parse_checksum_manifest(&tag, &data)?;
+        ensure!(!assets.is_empty(), "该版本没有可更新的安装包");
+        Ok(Info {
+            current: current.into(),
+            latest: tag.clone(),
+            available: newer(&tag, current),
+            url: format!("{REPOSITORY}/releases/tag/{tag}"),
+            notes: String::new(),
+            assets,
+        })
+    }
+
+    fn latest_tag_from_web(&self, ctx: &Context) -> Fallible<String> {
+        let repo = Url::parse(REPOSITORY)?;
+        let raw = format!("{REPOSITORY}/releases/latest");
+        let prefix = format!("{}/releases/tag/", repo.path().trim_end_matches('/'));
+        let mut last = anyhow!("unexpected EOF");
+        for _ in 0..3 {
+            let timeout = ctx.remaining()?.min(METADATA_TIMEOUT);
+            let response = match self
+                .request_method(&self.http, Method::HEAD, &raw)
+                .timeout(timeout)
+                .send()
+            {
+                Ok(response) => response,
+                Err(err) => {
+                    last = err;
+                    continue;
+                }
+            };
+            ensure!(
+                response.status() == StatusCode::OK,
+                "GitHub 请求失败: HTTP {}（检查代理或网络）",
+                response.status().as_u16()
+            );
+            #[cfg(not(test))]
+            ensure!(
+                response.url().host_str() == repo.host_str(),
+                "GitHub 重定向到了非官方地址"
+            );
+            let path = response.url().path().trim_end_matches('/');
+            let tag = path
+                .strip_prefix(&prefix)
+                .ok_or_else(|| anyhow!("GitHub 未返回最新发布版本"))?;
+            ensure!(
+                !tag.contains('/') && stable_version(tag),
+                "仅支持已发布的稳定版本"
+            );
+            return Ok(format!("v{}", without_v(tag)));
+        }
+        Err(last.context("获取 GitHub 最新版本失败（3 次）"))
+    }
+
+    fn probe_asset_size(&self, ctx: &Context, raw: &str) -> Fallible<u64> {
+        let mut last = anyhow!("unexpected EOF");
+        for _ in 0..3 {
+            let timeout = ctx.remaining()?.min(METADATA_TIMEOUT);
+            let response = match self
+                .request_method(&self.http, Method::HEAD, raw)
+                .timeout(timeout)
+                .send()
+            {
+                Ok(response) => response,
+                Err(err) => {
+                    last = err;
+                    continue;
+                }
+            };
+            ensure!(
+                response.status() == StatusCode::OK,
+                "GitHub 请求失败: HTTP {}（检查代理或网络）",
+                response.status().as_u16()
+            );
+            return response
+                .headers()
+                .get(header::CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok())
+                .ok_or_else(|| anyhow!("GitHub 未返回更新包大小"));
+        }
+        Err(last.context("获取 GitHub 更新包大小失败（3 次）"))
+    }
+
+    pub(crate) fn resolve_asset(&self, ctx: &Context, info: &Info, name: &str) -> Fallible<Asset> {
+        let mut asset = info.asset_entry(name)?.clone();
+        if asset.size == 0 {
+            asset.size = self.probe_asset_size(ctx, &asset.url)?;
+        }
+        ensure!(
+            (1..=ASSET_LIMIT).contains(&asset.size),
+            "更新资源来源或大小无效: {name}"
+        );
+        Ok(asset)
+    }
+
     pub(crate) fn request(
         &self,
         client: &vsm_netcfg::Client,
+        raw: &str,
+    ) -> vsm_netcfg::RequestBuilder {
+        self.request_method(client, Method::GET, raw)
+    }
+
+    fn request_method(
+        &self,
+        client: &vsm_netcfg::Client,
+        method: Method,
         raw: &str,
     ) -> vsm_netcfg::RequestBuilder {
         #[cfg(test)]
@@ -237,7 +368,7 @@ impl Client {
         #[cfg(test)]
         let raw = fixture_url.as_deref().unwrap_or(raw);
         client
-            .get(raw)
+            .request(method, raw)
             .header(header::USER_AGENT, "vsm-updater")
             .header(header::ACCEPT_ENCODING, "identity")
     }
@@ -255,6 +386,7 @@ impl Client {
         let mut last = anyhow!("unexpected EOF");
         for _ in 0..3 {
             let timeout = ctx.remaining()?.min(METADATA_TIMEOUT);
+            let mut api_rate_limited = None;
             let response = self.request(&self.http, raw).timeout(timeout).send();
             let response = match response {
                 Ok(response)
@@ -265,6 +397,7 @@ impl Client {
                         )
                         && self.metadata_uses_proxy(raw) =>
                 {
+                    api_rate_limited = Some(response.status().as_u16());
                     drop(response);
                     vsm_logging::record(
                         "info",
@@ -281,10 +414,21 @@ impl Client {
             let response = match response {
                 Ok(response) => response,
                 Err(err) => {
+                    if let Some(status) = api_rate_limited {
+                        return Err(ApiRateLimited(status).into());
+                    }
                     last = err;
                     continue;
                 }
             };
+            if api
+                && matches!(
+                    response.status(),
+                    StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+                )
+            {
+                return Err(ApiRateLimited(response.status().as_u16()).into());
+            }
             ensure!(
                 response.status() == StatusCode::OK,
                 "GitHub 请求失败: HTTP {}（检查代理、网络或 API 限流）",
@@ -306,7 +450,7 @@ impl Client {
 }
 
 impl Info {
-    pub fn asset(&self, name: &str) -> Fallible<&Asset> {
+    pub(crate) fn asset_entry(&self, name: &str) -> Fallible<&Asset> {
         let mut matches = self.assets.iter().filter(|asset| asset.name == name);
         let asset = matches
             .next()
@@ -318,11 +462,62 @@ impl Info {
             .unwrap()
             .extend(["releases", "download", &self.latest, name]);
         ensure!(
-            asset.url == expected.as_str() && (1..=ASSET_LIMIT).contains(&asset.size),
+            asset.url == expected.as_str(),
             "更新资源来源或大小无效: {name}"
         );
         Ok(asset)
     }
+
+    pub fn asset(&self, name: &str) -> Fallible<&Asset> {
+        let asset = self.asset_entry(name)?;
+        ensure!(
+            (1..=ASSET_LIMIT).contains(&asset.size),
+            "更新资源来源或大小无效: {name}"
+        );
+        Ok(asset)
+    }
+}
+
+fn parse_checksum_manifest(tag: &str, data: &[u8]) -> Fallible<Vec<Asset>> {
+    let text = String::from_utf8_lossy(data);
+    let mut assets = Vec::new();
+    let mut seen = HashSet::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        let hash = fields
+            .next()
+            .ok_or_else(|| anyhow!("SHA256SUMS 格式无效"))?;
+        let file = fields
+            .next()
+            .ok_or_else(|| anyhow!("SHA256SUMS 格式无效"))?;
+        ensure!(fields.next().is_none(), "SHA256SUMS 格式无效");
+        ensure!(
+            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+            "无效 SHA256 摘要"
+        );
+        let name = file.strip_prefix('*').unwrap_or(file);
+        ensure!(
+            !name.is_empty() && !name.contains(['/', '\\']) && name != "." && name != "..",
+            "SHA256SUMS 包含无效文件名"
+        );
+        ensure!(seen.insert(name.to_owned()), "重复更新资源 {name}");
+        let mut url = Url::parse(REPOSITORY)?;
+        url.path_segments_mut()
+            .unwrap()
+            .extend(["releases", "download", tag, name]);
+        assets.push(Asset {
+            id: 0,
+            name: name.to_owned(),
+            url: url.into(),
+            size: 0,
+            digest: format!("sha256:{}", hash.to_ascii_lowercase()),
+        });
+    }
+    Ok(assets)
 }
 
 fn without_v(s: &str) -> &str {
@@ -438,13 +633,13 @@ impl Client {
             #[cfg(target_os = "macos")]
             {
                 if let Some(bundle) = macos::mac_bundle(&exe) {
-                    let asset = info.asset("vsm-gui-macos-universal.zip")?;
+                    let asset = self.resolve_asset(ctx, info, "vsm-gui-macos-universal.zip")?;
                     op.asset.clone_from(&asset.name);
                     op.size = asset.size;
                     op.total = asset.size;
                     op.file_index = 1;
                     op.file_count = 1;
-                    return self.apply_bundle(ctx, &mut op, info, bundle);
+                    return self.apply_bundle(ctx, &mut op, info, &asset, bundle);
                 }
                 ensure!(!with_gui, "macOS GUI 使用完整 VSM.app 更新；请在应用中检查更新，独立 CLI 可运行 vsm update");
             }
@@ -484,20 +679,22 @@ impl Client {
                 plans
             };
 
-            op.file_count = plans.len();
-            for (_, name, _) in &plans {
-                op.total += info.asset(name)?.size;
+            let mut resolved = Vec::with_capacity(plans.len());
+            for (target, name, component) in plans {
+                let asset = self.resolve_asset(ctx, info, &name)?;
+                op.total += asset.size;
+                resolved.push((target, asset, component));
             }
-            let mut items = Vec::with_capacity(plans.len());
-            for (index, (target, name, component)) in plans.into_iter().enumerate() {
-                let asset = info.asset(&name)?;
-                op.asset = name;
+            op.file_count = resolved.len();
+            let mut items = Vec::with_capacity(resolved.len());
+            for (index, (target, asset, component)) in resolved.into_iter().enumerate() {
+                op.asset.clone_from(&asset.name);
                 op.size = asset.size;
                 op.file_index = index + 1;
                 let staged = stage
                     .path()
                     .join(format!("new-{index}{}", std::env::consts::EXE_SUFFIX));
-                self.download(ctx, &mut op, info, &asset.name, &staged)?;
+                self.download_resolved(ctx, &mut op, info, &asset, &staged)?;
                 self.report(
                     &op,
                     Progress {

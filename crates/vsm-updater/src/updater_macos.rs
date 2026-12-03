@@ -1,4 +1,4 @@
-use super::{command_output, verify_cli_version, Client, Context, Info, Result};
+use super::{command_output, verify_cli_version, Asset, Client, Context, Info, Result};
 use crate::{lock::acquire_update_lock, progress::Operation};
 use anyhow::{ensure, Context as _, Result as Fallible};
 use cap_std::{
@@ -29,6 +29,7 @@ impl Client {
         ctx: &Context,
         op: &mut Operation,
         info: &Info,
+        asset: &Asset,
         bundle: &Path,
     ) -> Fallible<Result> {
         let parent = bundle.parent().context("应用没有父目录")?;
@@ -38,7 +39,7 @@ impl Client {
             .context("应用目录不可写，请将应用移至可写目录")?;
         let _lock = acquire_update_lock(parent).context("已有应用更新任务或目录不可写")?;
         let archive = stage.path().join("update.zip");
-        self.download(ctx, op, info, "vsm-gui-macos-universal.zip", &archive)?;
+        self.download_resolved(ctx, op, info, asset, &archive)?;
         op.completed = op.total;
         self.stage(op, "extracting");
         let extracted = stage.path().join("extracted");

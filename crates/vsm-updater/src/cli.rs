@@ -30,7 +30,7 @@ impl Client {
         let stage = Builder::new().prefix(".cli-").tempdir_in(directory)?;
         let name = cli_asset();
         let staged = stage.path().join(&name);
-        let asset = info.asset(&name)?;
+        let asset = self.resolve_asset(ctx, &info, &name)?;
         let mut op = Operation {
             asset: name.clone(),
             size: asset.size,
@@ -39,7 +39,7 @@ impl Client {
             total: asset.size,
             ..Operation::default()
         };
-        self.download(ctx, &mut op, &info, &name, &staged)?;
+        self.download_resolved(ctx, &mut op, &info, &asset, &staged)?;
         validate_binary(ctx, &staged, Component::Cli, &info.latest)?;
         ctx.remaining()?;
         let target = directory.join(name);
