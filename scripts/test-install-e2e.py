@@ -81,6 +81,18 @@ def main():
         installer_cwd = work
         install = ["bash", scripts / "install.sh"]
 
+    if windows:
+        bad_provider = subprocess.run([
+            "pwsh", "-NoProfile", "-Command",
+            "& $env:VSM_TEST_INSTALL_SCRIPT -Version $env:VSM_VERSION "
+            "-InstallDir 'HKCU:\\Software\\VaelenInstallerTest'",
+        ], cwd=installer_cwd, env=env, capture_output=True, timeout=30)
+        assert bad_provider.returncode != 0 and b"must use the FileSystem provider" in bad_provider.stderr, bad_provider
+
+    online_env = {**env, "VSM_VERSION": "v2.0.1-rc.1", "VSM_ASSETS_DIR": ""}
+    online = subprocess.run(install, cwd=installer_cwd, env=online_env, capture_output=True, timeout=30)
+    assert online.returncode != 0 and b"stable" in online.stderr, online
+
     def run(*args, cwd=work, **options):
         return subprocess.run(args, cwd=cwd, env=env, check=True, timeout=120, **options)
 

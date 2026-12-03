@@ -303,7 +303,7 @@
         <p class="project-hint">运行中切换会短暂重启服务。新版本使用独立数据，切回旧版本恢复它原来的数据；跨版本升级迁移需单独完成。</p>
         <p id="databaseError" class="project-error hidden" role="alert"></p>
         <pre id="databaseOutput" class="project-commands hidden"></pre>
-        <div id="databaseConnectionWrap" class="hidden"><p class="project-hint">连接信息包含密码，仅供本机开发使用。</p><textarea id="databaseConnection" class="modal-input" rows="3" readonly aria-label="数据库连接地址"></textarea><button id="databaseCopy" class="mini">复制连接地址</button></div>
+        <div id="databaseConnectionWrap" class="hidden"><p class="project-hint">连接信息包含密码，仅供本机开发使用。</p><p id="databaseConnectionWarning" class="project-hint hidden"></p><textarea id="databaseConnection" class="modal-input" rows="3" readonly aria-label="数据库连接地址"></textarea><button id="databaseCopy" class="mini">复制连接地址</button></div>
       </div>
       <div class="project-action-row"><button id="databaseSave" class="primary-btn">保存 / 切换版本</button><button id="databaseStart" class="ghost-btn">启动</button><button id="databaseStop" class="ghost-btn">停止</button><button id="databaseLogs" class="ghost-btn">日志</button><button id="databaseConnect" class="ghost-btn">连接信息</button></div>
       <div class="modal-actions"><button id="databaseRefresh" class="ghost-btn">刷新</button><button id="databaseCancel" class="ghost-btn" disabled>取消操作</button><span class="modal-spacer"></span><button id="databaseClose" class="ghost-btn">关闭</button></div>

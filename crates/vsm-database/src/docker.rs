@@ -142,6 +142,29 @@ pub(crate) fn ready_args(engine: &str) -> Vec<String> {
 }
 
 impl DockerDriver {
+    pub(crate) fn remote_endpoint(&self, m: &Manager) -> bool {
+        uses_remote_endpoint(
+            std::env::var("DOCKER_CONTEXT").ok().as_deref(),
+            std::env::var("DOCKER_HOST").ok().as_deref(),
+            || {
+                let ctx = Context::background().with_timeout(Duration::from_secs(2));
+                let output = self
+                    .cmd(
+                        m,
+                        &ctx,
+                        &[
+                            "context",
+                            "inspect",
+                            "--format",
+                            "{{.Endpoints.docker.Host}}",
+                        ],
+                    )
+                    .ok()?;
+                String::from_utf8(output).ok()
+            },
+        )
+    }
+
     pub(crate) fn command(
         &self,
         m: &Manager,
@@ -364,6 +387,85 @@ impl DockerDriver {
             let _ = self.stop(m, &cleanup, i);
         }
         result
+    }
+}
+
+fn uses_remote_endpoint(
+    context: Option<&str>,
+    host: Option<&str>,
+    inspect: impl FnOnce() -> Option<String>,
+) -> bool {
+    let endpoint = match (context, host) {
+        (None | Some(""), Some(host)) if !host.is_empty() => host.to_owned(),
+        _ => match inspect() {
+            Some(endpoint) => endpoint,
+            None => return false,
+        },
+    };
+    let Ok(url) = url::Url::parse(endpoint.trim()) else {
+        return false;
+    };
+    match url.scheme() {
+        "unix" | "npipe" => false,
+        "tcp" => match url.host() {
+            Some(url::Host::Domain(host)) => {
+                !host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+                    && !host
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            }
+            Some(url::Host::Ipv4(ip)) => !ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => {
+                !ip.is_loopback() && !ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback())
+            }
+            None => false,
+        },
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod endpoints {
+    use super::uses_remote_endpoint;
+
+    #[test]
+    fn docker_endpoint_respects_context_and_host_precedence() {
+        let local = || Some("unix:///var/run/docker.sock\n".into());
+        let remote = || Some("ssh://docker@example.test\n".into());
+        assert!(!uses_remote_endpoint(None, None, local));
+        assert!(uses_remote_endpoint(None, None, remote));
+        assert!(uses_remote_endpoint(
+            Some("remote"),
+            Some("unix:///docker.sock"),
+            remote
+        ));
+        assert!(!uses_remote_endpoint(
+            Some("local"),
+            Some("ssh://example.test"),
+            local
+        ));
+        for host in [
+            "unix:///docker.sock",
+            "npipe:////./pipe/docker_engine",
+            "tcp://localhost:2375",
+            "tcp://127.1.2.3:2375",
+            "tcp://[::1]:2375",
+        ] {
+            assert!(
+                !uses_remote_endpoint(None, Some(host), || panic!("inspected overridden context")),
+                "{host}"
+            );
+        }
+        for host in [
+            "tcp://192.0.2.1:2375",
+            "tcp://[2001:db8::1]:2375",
+            "ssh://localhost:2222",
+        ] {
+            assert!(
+                uses_remote_endpoint(None, Some(host), || panic!("inspected overridden context")),
+                "{host}"
+            );
+        }
     }
 }
 

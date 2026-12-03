@@ -88,7 +88,7 @@ db("Adopt").addEventListener("click",()=>databaseAction(async()=>{
   const versions=await call("DatabaseAdoptNative",db("Engine").value,path);await databaseVersionOptions();if(versions.length)db("Version").value=versions[versions.length-1];databaseOutput("原生程序已纳管，保存实例后启动。");
 }));
 db("Logs").addEventListener("click",()=>databaseAction(async()=>{db("Output").textContent=await call("DatabaseLogs",db("Instance").value)||"暂无日志";db("Output").classList.remove("hidden");}));
-db("Connect").addEventListener("click",()=>databaseAction(async()=>{const connection=await call("DatabaseConnection",db("Instance").value);db("Connection").value=connection.uri;db("ConnectionWrap").classList.remove("hidden");}));
+db("Connect").addEventListener("click",()=>databaseAction(async()=>{const connection=await call("DatabaseConnection",db("Instance").value);db("Connection").value=connection.uri;db("ConnectionWarning").textContent=connection.warning||"";db("ConnectionWarning").classList.toggle("hidden",!connection.warning);db("ConnectionWrap").classList.remove("hidden");}));
 db("Copy").addEventListener("click",async()=>{try{await navigator.clipboard.writeText(db("Connection").value);toast("连接地址已复制");}catch(_){db("Connection").focus();db("Connection").select();toast("请按 Ctrl+C（macOS 用 ⌘C）复制");}});
 db("Cancel").addEventListener("click",async()=>{try{await call("CancelDatabaseOperation");databaseOutput("正在取消；切换操作会尝试恢复旧版本，请等待结果。");}catch(error){databaseError(error);}});
 db("Close").addEventListener("click",()=>{if(!databaseBusy){db("Modal").classList.add("hidden");clearDatabaseConnection();}});

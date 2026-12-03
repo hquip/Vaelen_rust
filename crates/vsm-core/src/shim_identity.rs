@@ -48,7 +48,10 @@ impl Activator {
             let (candidate, script) =
                 owner.shim_script(tool, if command == tool { "" } else { command });
             if candidate == name || cfg!(windows) && candidate.eq_ignore_ascii_case(name) {
-                return read_bounded(actual, 64 << 10).is_ok_and(|data| data == script.as_bytes());
+                return read_bounded(actual, 64 << 10).is_ok_and(|data| {
+                    data == script.as_bytes()
+                        || (command == tool && data == owner.legacy_primary_shim(tool).as_bytes())
+                });
             }
         }
         false
@@ -73,6 +76,21 @@ mod tests {
         let (name, script) = a.shim_script("java", "");
         let actual = a.paths.shims().join(&name);
         assert!(a.command_matches("java", &actual, &expected));
+        let root = a.paths.root.to_string_lossy();
+        let vsm = &a.vsm_exe;
+        let legacy = if cfg!(windows) {
+            use crate::env_state::quote_cmd;
+            format!("@echo off\r\nsetlocal DisableDelayedExpansion\r\nset \"VSM_HOME={}\"\r\n\"{}\" exec java %*\r\n", quote_cmd(&root), quote_cmd(vsm))
+        } else {
+            use crate::env_state::quote_posix;
+            format!(
+                "#!/bin/sh\nexport VSM_HOME={}\nexec {} exec java \"$@\"\n",
+                quote_posix(&root),
+                quote_posix(vsm)
+            )
+        };
+        write_executable(&actual, &legacy);
+        assert!(a.command_matches("java", &actual, &expected));
         assert!(a.command_matches("java", &expected, &expected));
         let other = home.path().join(&name);
         write_executable(&other, &script);
@@ -84,6 +102,7 @@ mod tests {
         for bad in [
             stale.shim_script("java", "").1,
             foreign.shim_script("java", "").1,
+            foreign.legacy_primary_shim("java"),
             script.replace(" exec java ", " exec python "),
             format!("{script}echo unexpected"),
         ] {

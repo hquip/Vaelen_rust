@@ -29,4 +29,5 @@ vsm-updater = { path = "../vsm-updater" }
 tempfile.workspace = true
 
 [build-dependencies]
+serde_json.workspace = true
 tauri-build.workspace = true

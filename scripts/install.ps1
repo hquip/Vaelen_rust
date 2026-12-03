@@ -1,10 +1,14 @@
 param(
-  [ValidatePattern('^v?\d+\.\d+\.\d+$')][string]$Version,
+  [ValidatePattern('^v?\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$')][string]$Version,
   [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'VSM\bin'),
   [string]$AssetsDir = $env:VSM_ASSETS_DIR
 )
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Use install.sh on macOS/Linux.' }
+$vsmProvider = $null
+$vsmDrive = $null
+$vsmResolvedDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir, [ref]$vsmProvider, [ref]$vsmDrive)
+if ($vsmProvider.Name -ne 'FileSystem') { throw '-InstallDir must use the FileSystem provider.' }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $vsmArch = 'amd64'
 try { if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -eq 'Arm64') { $vsmArch = 'arm64' } } catch { if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { $vsmArch = 'arm64' } }
@@ -14,6 +18,7 @@ if ($AssetsDir) {
   if (-not $Version) { throw '-Version is required with -AssetsDir.' }
   $vsmReleaseVersion = $Version
 } else {
+  if ($Version -and $Version -notmatch '^v\d+\.\d+\.\d+$') { throw 'Expected an official stable release.' }
   $vsmRepository = 'https://github.com/hquip/Vaelen_rust'
   $vsmEndpoint = 'https://api.github.com/repos/hquip/Vaelen_rust/releases/latest'
   if ($Version) { $vsmEndpoint = 'https://api.github.com/repos/hquip/Vaelen_rust/releases/tags/' + $Version }
@@ -26,7 +31,6 @@ if ($AssetsDir) {
   if ($vsmAssets[0].browser_download_url -ne $vsmBase + $vsmAsset) { throw 'Unexpected download source.' }
   $vsmReleaseVersion = $vsmRelease.tag_name
 }
-$vsmResolvedDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir)
 [IO.Directory]::CreateDirectory($vsmResolvedDir) | Out-Null
 $vsmStage = Join-Path $vsmResolvedDir ('.vsm-install-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($vsmStage) | Out-Null
