@@ -98,8 +98,8 @@ jobs:
           done
           lipo -create cli/vsm-darwin-{arm64,amd64} -output cli/vsm
           lipo -create target/{aarch64,x86_64}-apple-darwin/release/vsm-gui -output cli/vsm-gui
-          lipo -verify_arch arm64 x86_64 cli/vsm
-          lipo -verify_arch arm64 x86_64 cli/vsm-gui
+          lipo cli/vsm -verify_arch arm64 x86_64
+          lipo cli/vsm-gui -verify_arch arm64 x86_64
           bash scripts/package-macos.sh cli/vsm cli/vsm-gui dist
       - uses: actions/upload-artifact@v4
         with:
