@@ -456,6 +456,7 @@ impl Manager {
         let _lock = self.lock(name)?;
         let i = self.load(name)?;
         let c = self.credentials(&i)?;
+        drop(_lock);
         let (mut user, mut db, mut scheme) = ("root", "app", i.engine.as_str());
         if i.engine == "postgres" {
             user = "vsm";
@@ -478,6 +479,9 @@ impl Manager {
             password: c.password,
             database: db.into(),
             uri,
+            warning: (i.backend == "docker" && DockerDriver.remote_endpoint(self)).then(|| {
+                format!("远程 Docker：端口 {} 只绑定在 Docker 守护进程所在主机的 127.0.0.1；请先建立 SSH 隧道或端口转发，再使用此连接地址。", i.port)
+            }),
         })
     }
 }

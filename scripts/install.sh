@@ -20,7 +20,11 @@ if [[ -z "$vsm_version" ]]; then
   vsm_version="${vsm_latest##*/}"
 fi
 [[ "$vsm_version" == v* ]] || vsm_version="v$vsm_version"
-[[ "$vsm_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected a stable version such as v1.2.3.' >&2; exit 1; }
+if [[ -n "${VSM_ASSETS_DIR:-}" ]]; then
+  [[ "$vsm_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || { echo 'Expected a local artifact version such as v1.2.3 or v1.2.3-rc.1.' >&2; exit 1; }
+else
+  [[ "$vsm_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected a stable version such as v1.2.3.' >&2; exit 1; }
+fi
 vsm_directory="${VSM_INSTALL_DIR:-$HOME/.local/bin}"
 mkdir -p "$vsm_directory"
 vsm_directory="$(cd "$vsm_directory" && pwd)"

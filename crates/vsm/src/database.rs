@@ -117,6 +117,9 @@ pub(crate) fn database(args: &[String]) -> Result<()> {
             if as_json {
                 return print_json(&connection);
             }
+            if let Some(warning) = &connection.warning {
+                eprintln!("警告: {warning}");
+            }
             println!("{}", connection.uri);
             Ok(())
         }

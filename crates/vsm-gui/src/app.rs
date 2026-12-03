@@ -328,6 +328,11 @@ impl App {
                 Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
                 _ => {}
             }
+        } else if name == "proxy" {
+            vsm_config::toolversions::write_private_file_atomic(
+                &path,
+                format!("{value}\n").as_bytes(),
+            )?;
         } else {
             vsm_config::toolversions::write_file_atomic(
                 &path,
@@ -865,6 +870,27 @@ mod tests {
         assert!(error.contains(&*alternate.to_string_lossy()));
         assert_eq!(app.global_paths().unwrap().installs(), paths.installs());
         assert!(!alternate.exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn gui_proxy_writes_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (app, home, _) = test_app();
+        let path = home.path().join("proxy");
+        for proxy in [
+            "http://user:first@localhost:8080",
+            "http://user:second@localhost:8080",
+        ] {
+            app.write_network_setting("proxy", proxy).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), format!("{proxy}\n"));
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
     }
 
     #[test]

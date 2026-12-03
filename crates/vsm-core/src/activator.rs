@@ -305,6 +305,14 @@ impl Activator {
     }
 
     pub(crate) fn shim_script(&self, tool: &str, alias: &str) -> (String, String) {
+        self.render_shim(tool, alias, false)
+    }
+
+    pub(crate) fn legacy_primary_shim(&self, tool: &str) -> String {
+        self.render_shim(tool, "", true).1
+    }
+
+    fn render_shim(&self, tool: &str, alias: &str, legacy_primary: bool) -> (String, String) {
         let name = shim_name(if alias.is_empty() { tool } else { alias });
         let vsm = if self.vsm_exe.is_empty() {
             "vsm"
@@ -314,15 +322,24 @@ impl Activator {
         let preamble = self.shim_preamble();
         let command = if alias.is_empty() { tool } else { alias };
         let script = if cfg!(windows) {
+            let dispatch = if legacy_primary {
+                String::new()
+            } else {
+                format!(" -- {command}")
+            };
             format!(
-                "{preamble}\"{}\" exec {tool} -- {command} %*\r\n",
+                "{preamble}\"{}\" exec {tool}{dispatch} %*\r\n",
                 quote_cmd(vsm)
             )
         } else {
+            let dispatch = if legacy_primary {
+                String::new()
+            } else {
+                format!(" -- {}", quote_posix(command))
+            };
             format!(
-                "{preamble}exec {} exec {tool} -- {} \"$@\"\n",
-                quote_posix(vsm),
-                quote_posix(command)
+                "{preamble}exec {} exec {tool}{dispatch} \"$@\"\n",
+                quote_posix(vsm)
             )
         };
         (name, script)

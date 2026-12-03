@@ -249,14 +249,20 @@ impl App {
             _ => (mirror.as_str(), ""),
         };
         add("ok", "下载镜像".into(), detail.to_owned(), fix);
-        let (bytes, count) = download_cache(&self.paths.downloads(), false)?;
-        if count > 0 {
-            add(
+        match download_cache(&self.paths.downloads(), false) {
+            Ok((bytes, count)) if count > 0 => add(
                 "ok",
                 "下载缓存".into(),
                 format!("{count} 个文件，{}", human_size(bytes)),
                 "不再需要时可用 `vsm clean` 清理",
-            );
+            ),
+            Ok(_) => {}
+            Err(err) => add(
+                "warn",
+                "无法读取下载缓存".into(),
+                err.to_string(),
+                "请检查下载缓存目录及文件的访问权限",
+            ),
         }
         let has_errors = issues.iter().any(|issue| issue.level == "error");
         let has_warns = issues.iter().any(|issue| issue.level == "warn");

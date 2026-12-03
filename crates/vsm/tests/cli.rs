@@ -474,6 +474,65 @@ fn cli_rejects_nested_install_base_before_remote_resolution() {
 }
 
 #[test]
+fn remote_docker_connection_warns_without_changing_the_uri() {
+    let home = tempdir().unwrap();
+    let cwd = tempdir().unwrap();
+    let run = |args: &[&str]| {
+        command(home.path(), cwd.path())
+            .env_remove("DOCKER_CONTEXT")
+            .env("DOCKER_HOST", "ssh://docker@example.test")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    stdout(run(&[
+        "db",
+        "use",
+        "redis",
+        "7.2",
+        "--backend",
+        "docker",
+        "--name",
+        "remote",
+        "--port",
+        "56379",
+    ]));
+    let report = json(run(&["db", "connection", "remote", "--json"]));
+    assert_eq!(report["host"], "127.0.0.1");
+    let warning = report["warning"].as_str().unwrap();
+    assert!(warning.contains("SSH") && warning.contains("127.0.0.1"));
+    let text = run(&["db", "connection", "remote"]);
+    assert!(String::from_utf8_lossy(&text.stderr).contains(warning));
+    assert_eq!(stdout(text).trim(), report["uri"].as_str().unwrap());
+}
+
+#[test]
+#[cfg(unix)]
+fn doctor_reports_unreadable_download_cache() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempdir().unwrap();
+    let cwd = tempdir().unwrap();
+    let downloads = home.path().join("downloads");
+    fs::create_dir(&downloads).unwrap();
+    fs::set_permissions(&downloads, fs::Permissions::from_mode(0o000)).unwrap();
+    let output = fs::read_dir(&downloads)
+        .is_err()
+        .then(|| invoke(home.path(), cwd.path(), &["doctor", "--json"]));
+    fs::set_permissions(&downloads, fs::Permissions::from_mode(0o700)).unwrap();
+    let Some(output) = output else {
+        return;
+    };
+    let report = json(output);
+    assert!(
+        report["issues"].as_array().unwrap().iter().any(|issue| {
+            issue["level"] == "warn" && issue["title"] == "无法读取下载缓存"
+        }),
+        "{report}"
+    );
+}
+
+#[test]
 fn clean_preserves_existing_install_trees_under_downloads() {
     let home = tempdir().unwrap();
     let cwd = tempdir().unwrap();
@@ -1378,6 +1437,7 @@ fn lock_install_and_run_use_the_same_artifact_without_metadata() {
                     }
                     Err(err) => panic!("{err}"),
                 };
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                     .unwrap();

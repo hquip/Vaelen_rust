@@ -32,7 +32,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth xdotool imagemagick fonts-noto-cjk
       - name: Build CLI and GUI
+        env:
+          VSM_VERSION: v2.0.1-rc.1
         run: cargo build --locked -p vsm -p vsm-gui --features tauri/custom-protocol
+      - name: Verify Windows GUI version metadata
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $info = (Get-Item target/debug/vsm-gui.exe).VersionInfo
+          if ($info.FileVersion -ne '2.0.1-rc.1' -or $info.ProductVersion -ne '2.0.1-rc.1') {
+            throw "Unexpected Windows GUI version metadata: $($info.FileVersion) / $($info.ProductVersion)"
+          }
       - name: Set isolated VSM home
         shell: bash
         run: echo "VSM_HOME=$RUNNER_TEMP/vaelen-smoke/vsm-home" >> "$GITHUB_ENV"

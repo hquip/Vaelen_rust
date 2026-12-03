@@ -531,7 +531,8 @@ fn run_version_probe(
         }
         cmd.env_clear().envs(child_env);
         vsm_mcpserver::configure_process(&mut cmd);
-        let run = run_probe(cmd, stdin, Duration::from_secs(4));
+        let timeout = Duration::from_secs(if tool == "mysql" { 12 } else { 4 });
+        let run = run_probe(cmd, stdin, timeout);
         let timed_out = run.timed_out;
         let err: Option<String> = if timed_out {
             Some("版本探测超时".into())
