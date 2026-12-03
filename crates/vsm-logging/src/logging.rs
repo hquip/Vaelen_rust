@@ -551,6 +551,32 @@ mod tests {
     }
 
     #[test]
+    fn go_logs_round_trip_through_store_export() {
+        let fixture = include_bytes!("../../../tests/fixtures/go-formats/vsm.jsonl");
+        let _env = TestStore::new();
+        let store = default().unwrap();
+        let logs = _env._home.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let path = logs.join("vsm.jsonl");
+        fs::write(&path, fixture).unwrap();
+
+        let entries = store.read(10, "").unwrap().entries;
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].event, "started");
+        assert!(entries[0].fields.is_empty());
+        assert_eq!(entries[1].event, "finished");
+        assert_eq!(entries[1].fields["paths"], json!(["first", "second"]));
+        assert_eq!(entries[1].fields["api_token"], "[REDACTED]");
+        assert_eq!(store.read(10, "warn").unwrap().entries, entries[1..]);
+
+        let export = store.directory().parent().unwrap().join("export.jsonl");
+        store.export(&export).unwrap();
+        assert_eq!(fs::read(&export).unwrap(), fixture);
+        fs::copy(export, path).unwrap();
+        assert_eq!(store.read(10, "").unwrap().entries, entries);
+    }
+
+    #[test]
     fn levels_redaction_and_failed_operation() {
         let _env = TestStore::new();
         let store = default().unwrap();

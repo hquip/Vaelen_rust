@@ -1,0 +1,2 @@
+{"time":"2026-12-03T04:53:17.071296371Z","level":"info","component":"fixture","event":"started","pid":12437,"version":"v1.2.3"}
+{"time":"2026-12-03T04:53:17.071425943Z","level":"warn","component":"fixture","event":"finished","pid":12437,"version":"v1.2.3","fields":{"api_token":"[REDACTED]","attempts":2,"cached":false,"elapsed":0.125,"message":"Go \u003c-\u003e Rust \u0026 migration","paths":["first","second"]}}

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "tools": {
+    "format_fixture": {
+      "definition": "78778b1862c7b2e749521a0029d460eca51d9d7339f86f7feff17dce1b7cef90",
+      "requested": "1.2.3",
+      "version": "1.2.3",
+      "platforms": {
+        "linux/amd64": {
+          "url": "https://example.com/1.2.3/linux.tar.gz?download=1\u0026source=fixture",
+          "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        "windows/amd64": {
+          "url": "https://example.com/1.2.3/windows.zip?download=1\u0026source=fixture",
+          "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+        }
+      }
+    }
+  }
+}

@@ -356,6 +356,27 @@ mod tests {
     static ENV_LOCK: Mutex<()> = Mutex::new(());
     const LOCK_REVIEW_MISSING_TOOL: &str = "lockreview_missing";
 
+    #[test]
+    fn go_artifact_receipt_round_trips() {
+        let fixture = include_bytes!("../../../tests/fixtures/go-formats/.vsm-artifact.json");
+        let artifact: Artifact = decode_strict(fixture).unwrap();
+        assert_eq!(artifact.version, "1.2.3");
+        assert_eq!(artifact.url, "https://example.com/fixture.zip");
+        assert!(artifact.sha256.is_empty());
+        assert_eq!(artifact.sha512, "0123456789abcdef".repeat(8));
+        assert_eq!(artifact.size, 12345);
+        assert_eq!(artifact.format, "zip");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".vsm-artifact.json");
+        fs::write(&path, fixture).unwrap();
+        check_installed_artifact(dir.path(), &artifact).unwrap();
+        fs::remove_file(&path).unwrap();
+        write_artifact_receipt(dir.path(), &artifact).unwrap();
+        assert_eq!(fs::read(path).unwrap(), fixture);
+        check_installed_artifact(dir.path(), &artifact).unwrap();
+    }
+
     struct LockReviewArtifactPlugin {
         name: String,
     }

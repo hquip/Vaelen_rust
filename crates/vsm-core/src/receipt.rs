@@ -162,6 +162,65 @@ fn random_token() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn go_ownership_receipts_round_trip() {
+        let registry = include_bytes!("../../../tests/fixtures/go-formats/.1.2.3.vsm.json");
+        let marker = include_bytes!("../../../tests/fixtures/go-formats/.vsm-install");
+        assert_eq!(registry, marker);
+        let original: InstallReceipt = serde_json::from_slice(registry).unwrap();
+        let mut expected: Value = serde_json::from_slice(registry).unwrap();
+        let (tool, version) = ("format_fixture", "1.2.3");
+        assert_eq!(original.tool, tool);
+        assert_eq!(original.version, version);
+        assert!(original
+            .target
+            .to_str()
+            .unwrap()
+            .ends_with("/external&store/format_fixture/1.2.3"));
+
+        let temp = tempfile::tempdir().unwrap();
+        let installed = temp.path().join("installs").join(tool).join(version);
+        let target = temp.path().join("external&store").join(tool).join(version);
+        fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let registry_path = installed.with_file_name(".1.2.3.vsm.json");
+        let marker_path = target.join(".vsm-install");
+        expected["Target"] = json!(target);
+        let relocated_go_receipt = serde_json::to_vec(&expected).unwrap();
+        fs::write(&registry_path, &relocated_go_receipt).unwrap();
+        fs::write(&marker_path, relocated_go_receipt).unwrap();
+        let receipt = owned_receipt(&installed, &target, tool, version)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            receipt,
+            InstallReceipt {
+                target: target.clone(),
+                ..original
+            }
+        );
+
+        fs::remove_file(&registry_path).unwrap();
+        fs::remove_file(&marker_path).unwrap();
+        let written = create_receipt(
+            &target,
+            &installed,
+            &receipt.target,
+            &receipt.tool,
+            &receipt.version,
+        )
+        .unwrap();
+        let data = fs::read(&registry_path).unwrap();
+        assert_eq!(data, fs::read(&marker_path).unwrap());
+        expected["Token"] = json!(written.token);
+        assert_eq!(serde_json::from_slice::<Value>(&data).unwrap(), expected);
+        assert_eq!(
+            owned_receipt(&installed, &target, tool, version).unwrap(),
+            Some(written)
+        );
+    }
 
     #[test]
     fn receipt_requires_a_matching_marker_and_registry_entry() {
