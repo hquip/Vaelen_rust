@@ -454,9 +454,12 @@ where
                             scope.spawn(move || {
                                 let finish = log_tool(&call.name);
                                 let (result, log_error) = self.run_call(execution, &token, call);
+                                // The slot stays held until the response is written, so a
+                                // client that reads slowly backs up stdin instead of
+                                // queuing finished results without bound.
+                                respond(output, Some(&id), Ok(result));
                                 pending.lock().unwrap().remove(id.get());
                                 token.cancel();
-                                respond(output, Some(&id), Ok(result));
                                 finish(log_error.as_ref());
                             });
                         }
@@ -535,7 +538,9 @@ mod tests {
         }
     }
 
-    struct TestOutput(Sender<Value>, Vec<u8>);
+    type FlushHook = Box<dyn Fn() + Send>;
+
+    struct TestOutput(Sender<Value>, Vec<u8>, FlushHook);
 
     impl Write for TestOutput {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -543,6 +548,7 @@ mod tests {
         }
 
         fn flush(&mut self) -> io::Result<()> {
+            (self.2)();
             let value = serde_json::from_slice(&std::mem::take(&mut self.1))?;
             self.0
                 .send(value)
@@ -577,6 +583,20 @@ mod tests {
         where
             L: FnOnce(Option<&anyhow::Error>),
         {
+            Self::start_with_hooks(call, log_tool, Box::new(|| {}))
+        }
+
+        fn start_with_hooks<L>(
+            call: impl Fn(&CancellationToken, &str, &RawValue) -> AnyResult<Result>
+                + Sync
+                + Send
+                + 'static,
+            log_tool: impl Fn(&str) -> L + Sync + Send + 'static,
+            before_flush: FlushHook,
+        ) -> Self
+        where
+            L: FnOnce(Option<&anyhow::Error>),
+        {
             let (input, reader) = mpsc::channel();
             let (writer, responses) = mpsc::channel();
             let (finish, done) = mpsc::channel();
@@ -595,7 +615,7 @@ mod tests {
                 let result = server.serve_with_tool_logging(
                     &parent,
                     TestInput(reader, Cursor::default()),
-                    TestOutput(writer, Vec::new()),
+                    TestOutput(writer, Vec::new(), before_flush),
                     log_tool,
                 );
                 let _ = finish.send(result);
@@ -777,6 +797,59 @@ mod tests {
         let response = client.read();
         release_log.cancel();
         assert_eq!(response["id"], "replacement accepted", "{response}");
+    }
+
+    #[test]
+    fn slow_reader_bounds_unwritten_responses() {
+        use std::sync::atomic::AtomicUsize;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let stalled = Arc::new(AtomicBool::new(false));
+        let release = CancellationToken::new();
+        let (stall, reader) = (stalled.clone(), release.clone());
+        let client = TestClient::start_with_hooks(
+            move |_, _, _| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(Result::default())
+            },
+            start_tool,
+            Box::new(move || {
+                if stall.load(Ordering::SeqCst) {
+                    reader.wait_timeout(Duration::from_secs(20));
+                }
+            }),
+        );
+        client.init();
+        stalled.store(true, Ordering::SeqCst);
+        let total = MAX_PENDING * 4;
+        for id in 0..total {
+            client.send(json!(id + 2), "tools/call", json!({"name": "test"}));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while calls.load(Ordering::SeqCst) < MAX_PENDING && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(300));
+        let ran = calls.load(Ordering::SeqCst);
+        release.cancel();
+        assert_eq!(
+            ran, MAX_PENDING,
+            "tool calls ran while responses were unread"
+        );
+
+        let mut ids = std::collections::BTreeSet::new();
+        let mut results = 0;
+        for _ in 0..total {
+            let response = client.read();
+            if response["error"].is_null() {
+                results += 1;
+            } else {
+                assert_eq!(response["error"]["code"], -32000, "{response}");
+            }
+            assert!(ids.insert(response["id"].as_u64().unwrap()));
+        }
+        assert_eq!(ids.len(), total);
+        assert_eq!(results, calls.load(Ordering::SeqCst));
     }
 
     #[test]
