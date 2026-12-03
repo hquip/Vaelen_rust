@@ -245,6 +245,7 @@ impl Transfer<'_> {
 }
 
 impl Client {
+    #[cfg(test)]
     pub(crate) fn download(
         &self,
         ctx: &Context,
@@ -253,7 +254,19 @@ impl Client {
         name: &str,
         dest: &Path,
     ) -> Result<()> {
-        let asset = info.asset(name)?;
+        let asset = self.resolve_asset(ctx, info, name)?;
+        self.download_resolved(ctx, op, info, &asset, dest)
+    }
+
+    pub(crate) fn download_resolved(
+        &self,
+        ctx: &Context,
+        op: &mut Operation,
+        info: &Info,
+        asset: &Asset,
+        dest: &Path,
+    ) -> Result<()> {
+        let name = asset.name.as_str();
         let want = self.checksum(ctx, info, asset)?;
         self.stage(op, "routing");
         let network = (self.network_policy)(asset);

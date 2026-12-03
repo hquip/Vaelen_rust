@@ -49,6 +49,7 @@ fn info(data: &[u8]) -> Info {
 }
 
 struct Request {
+    method: String,
     path: String,
     headers: HashMap<String, String>,
 }
@@ -97,7 +98,9 @@ impl Server {
                     if reader.read_line(&mut line).unwrap_or(0) == 0 {
                         return;
                     }
-                    let path = line.split_whitespace().nth(1).unwrap().to_string();
+                    let mut parts = line.split_whitespace();
+                    let method = parts.next().unwrap().to_string();
+                    let path = parts.next().unwrap().to_string();
                     let mut headers = HashMap::new();
                     loop {
                         line.clear();
@@ -108,7 +111,14 @@ impl Server {
                             headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
                         }
                     }
-                    handler(Request { path, headers }, reader.into_inner());
+                    handler(
+                        Request {
+                            method,
+                            path,
+                            headers,
+                        },
+                        reader.into_inner(),
+                    );
                 }));
             }
             for request in requests {
@@ -963,4 +973,178 @@ fn update_download_reuses_resolved_cdn_after_stalled_route() {
     let calls = requests.lock().unwrap();
     assert_eq!(calls.len(), 7, "unexpected requests: {calls:?}");
     assert_eq!(calls.iter().filter(|p| p.as_str() == "/cdn").count(), 5);
+}
+
+#[test]
+fn update_succeeds_when_github_api_rate_limits() {
+    let data = release_bytes();
+    let asset_name = cli_asset();
+    let sums = format!("{}  {asset_name}\n", sha256(data));
+    for status in [403u16, 429u16] {
+        let latest_heads = Arc::new(AtomicUsize::new(0));
+        let asset_heads = Arc::new(AtomicUsize::new(0));
+        let (lh, ah) = (latest_heads.clone(), asset_heads.clone());
+        let sums_body = sums.clone();
+        let asset_path = format!("/hquip/Vaelen_rust/releases/download/{VERSION}/{asset_name}");
+        let sums_path = format!("/hquip/Vaelen_rust/releases/download/{VERSION}/SHA256SUMS");
+        let server = Server::new(move |request, mut stream| {
+            if request.path.starts_with("/repos/") {
+                send(&mut stream, status, 0, "", b"");
+            } else if request.path == "/hquip/Vaelen_rust/releases/latest" {
+                assert_eq!(request.method, "HEAD");
+                lh.fetch_add(1, SeqCst);
+                send(
+                    &mut stream,
+                    302,
+                    0,
+                    &format!("Location: /hquip/Vaelen_rust/releases/tag/{VERSION}\r\n"),
+                    b"",
+                );
+            } else if request.path == format!("/hquip/Vaelen_rust/releases/tag/{VERSION}") {
+                assert_eq!(request.method, "HEAD");
+                send(&mut stream, 200, 0, "", b"");
+            } else if request.path == sums_path {
+                assert_eq!(request.method, "GET");
+                ok(&mut stream, sums_body.as_bytes());
+            } else if request.path == asset_path {
+                if request.method == "HEAD" {
+                    ah.fetch_add(1, SeqCst);
+                    send(&mut stream, 200, data.len(), "", b"");
+                } else {
+                    assert_eq!(request.method, "GET");
+                    ok(&mut stream, data);
+                }
+            } else {
+                panic!("unexpected request: {} {}", request.method, request.path);
+            }
+        });
+        let client = server.standard_client();
+        let ctx = Context::default();
+
+        let checked = client.check(&ctx, "v1.0.4", "").unwrap();
+        assert_eq!(checked.latest, VERSION);
+        assert!(checked.available);
+        assert_eq!(checked.url, format!("{REPOSITORY}/releases/tag/{VERSION}"));
+        assert_eq!(latest_heads.load(SeqCst), 1);
+        assert_eq!(asset_heads.load(SeqCst), 0);
+
+        let dir = tempdir().unwrap();
+        let target = dir
+            .path()
+            .join(format!("vsm{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&target, b"old").unwrap();
+        let result = client.apply(&ctx, &checked, &target, false).unwrap();
+        assert_eq!(result.version, VERSION);
+        assert_eq!(result.updated, [target.canonicalize().unwrap()]);
+        assert_eq!(fs::read(&target).unwrap(), data);
+        assert_eq!(asset_heads.load(SeqCst), 1);
+
+        let pinned = client.check(&ctx, "v1.0.4", VERSION).unwrap();
+        assert_eq!(pinned.latest, VERSION);
+        assert_eq!(latest_heads.load(SeqCst), 1);
+    }
+}
+
+#[test]
+fn update_web_fallback_runs_when_proxy_and_direct_api_both_rate_limit() {
+    let data = b"payload";
+    let sums = format!("{}  {}\n", sha256(data), cli_asset());
+    let api_calls = Arc::new(AtomicUsize::new(0));
+    let calls = api_calls.clone();
+    let server = Server::new(move |request, mut stream| {
+        if request.path.starts_with("/repos/") {
+            calls.fetch_add(1, SeqCst);
+            send(&mut stream, 403, 0, "", b"");
+        } else if request.path == "/hquip/Vaelen_rust/releases/latest" {
+            send(
+                &mut stream,
+                302,
+                0,
+                &format!("Location: /hquip/Vaelen_rust/releases/tag/{VERSION}\r\n"),
+                b"",
+            );
+        } else if request.path == format!("/hquip/Vaelen_rust/releases/tag/{VERSION}") {
+            send(&mut stream, 200, 0, "", b"");
+        } else if request.path
+            == format!("/hquip/Vaelen_rust/releases/download/{VERSION}/SHA256SUMS")
+        {
+            ok(&mut stream, sums.as_bytes());
+        } else {
+            panic!("unexpected request: {} {}", request.method, request.path);
+        }
+    });
+    let mut client = server.standard_client();
+    client.metadata_proxy = Some(true);
+    let checked = client.check(&Context::default(), "v1.0.4", "").unwrap();
+    assert_eq!(checked.latest, VERSION);
+    assert!(checked.available);
+    assert_eq!(api_calls.load(SeqCst), 2);
+}
+
+#[test]
+fn update_web_fallback_rejects_prerelease_redirect_and_bad_checksum() {
+    let server = Server::new(move |request, mut stream| {
+        if request.path.starts_with("/repos/") {
+            send(&mut stream, 403, 0, "", b"");
+        } else if request.path == "/hquip/Vaelen_rust/releases/latest" {
+            send(
+                &mut stream,
+                302,
+                0,
+                "Location: /hquip/Vaelen_rust/releases/tag/v1.0.5-rc.1\r\n",
+                b"",
+            );
+        } else {
+            send(&mut stream, 200, 0, "", b"");
+        }
+    });
+    assert!(server
+        .standard_client()
+        .check(&Context::default(), "v1.0.4", "")
+        .is_err());
+
+    let data = release_bytes();
+    let asset_name = cli_asset();
+    let bad_sums = format!("{}  {asset_name}\n", "0".repeat(64));
+    let asset_path = format!("/hquip/Vaelen_rust/releases/download/{VERSION}/{asset_name}");
+    let sums_path = format!("/hquip/Vaelen_rust/releases/download/{VERSION}/SHA256SUMS");
+    let server = Server::new(move |request, mut stream| {
+        if request.path.starts_with("/repos/") {
+            send(&mut stream, 403, 0, "", b"");
+        } else if request.path == "/hquip/Vaelen_rust/releases/latest" {
+            send(
+                &mut stream,
+                302,
+                0,
+                &format!("Location: /hquip/Vaelen_rust/releases/tag/{VERSION}\r\n"),
+                b"",
+            );
+        } else if request.path == format!("/hquip/Vaelen_rust/releases/tag/{VERSION}") {
+            send(&mut stream, 200, 0, "", b"");
+        } else if request.path == sums_path {
+            ok(&mut stream, bad_sums.as_bytes());
+        } else if request.path == asset_path {
+            if request.method == "HEAD" {
+                send(&mut stream, 200, data.len(), "", b"");
+            } else {
+                ok(&mut stream, data);
+            }
+        } else {
+            panic!("unexpected request: {} {}", request.method, request.path);
+        }
+    });
+    let client = server.standard_client();
+    let ctx = Context::default();
+    let checked = client.check(&ctx, "v1.0.4", "").unwrap();
+    let dir = tempdir().unwrap();
+    let target = dir
+        .path()
+        .join(format!("vsm{}", std::env::consts::EXE_SUFFIX));
+    fs::write(&target, b"old").unwrap();
+    assert!(client
+        .apply(&ctx, &checked, &target, false)
+        .unwrap_err()
+        .to_string()
+        .contains("SHA256"));
+    assert_eq!(fs::read(&target).unwrap(), b"old");
 }
